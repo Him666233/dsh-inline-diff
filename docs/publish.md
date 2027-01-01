@@ -12,7 +12,7 @@ dsh plugin add @him666233/dsh-inline-diff
 2. **先**把源码提交到 GitHub，并创建 Release 上传 `release/` 下的两个 zip、`SHA256SUMS.txt`、`RELEASE_NOTES-<版本>.md`；
 3. GitHub 内容确认无误后，**再**执行 `cd plugin && npm publish`。npm 版本一旦发布不可撤回（只能 `npm deprecate`），所以顺序不能反。
 
-当前目标版本：**1.4.1**；npm 用户名已确定为 `him666233`，对应 scope `@him666233`。在收到明确发布指令前**不要**执行 `npm publish`。
+当前目标版本：**1.5.0**；npm 用户名已确定为 `him666233`，对应 scope `@him666233`。在收到明确发布指令前**不要**执行 `npm publish`。
 
 ## 一、DSH 插件的发布形态
 
@@ -65,7 +65,7 @@ node scripts/set-package-name.mjs @你的npm用户名/dsh-inline-diff
 npm install                  # 仅首次或依赖变化时需要
 node build.mjs               # 重新生成 plugin/client.js 与 plugin/cordis.patch.yml
 node build.mjs --check       # 校验已提交产物与源码、包名一致（CI 也跑这个）
-npm test                     # 195 项单元测试
+npm test                     # 204 项单元测试
 cd plugin
 npm pack --dry-run           # 确认发布文件清单
 ```
@@ -100,7 +100,7 @@ npm publish
 ```bash
 node build.mjs            # 重建 plugin/client.js 与 plugin/cordis.patch.yml
 node build.mjs --check    # 产物与源码/包名一致
-npm test                  # 195 项全部通过
+npm test                  # 204 项全部通过
 node scripts/build-release.mjs
 ```
 
@@ -146,7 +146,7 @@ dsh plugin --profile __npm-probe add @him666233/dsh-inline-diff
 3. `cd plugin && npm publish`；
 4. 已发布版本不能重复使用；预发布可以用 `npm publish --tag next`，验证后再用 `npm publish --tag latest` 提升（或下次正式版覆盖 latest）。
 
-用户侧升级：`dsh plugin add @him666233/dsh-inline-diff@<新版本>`，或在插件页卸载后重装（当前 DSH 的插件管理器若提供版本更新入口，也可直接在那里升级）。
+用户侧升级：在 DSH 官方「插件」页的本插件详情页使用 Versions / Update（或本插件设置页「版本与更新」的检查更新/更新按钮，二者同走官方 `pluginManager` 更新渠道）；也可以 `dsh plugin add @him666233/dsh-inline-diff@<新版本>`，或在插件页卸载后重装。升级到 1.5.0 需要 DSH `0.4.1-alpha.2` 至 `<0.5.0`；`0.4.0-rc.2` 及更早版本、1.4.x 及更早的插件版本均不再被本版本接受（1.4.x 面向 DSH 0.2.x）。
 
 ## 八、DSH 安装校验清单（发布前自查）
 
@@ -155,7 +155,7 @@ dsh plugin --profile __npm-probe add @him666233/dsh-inline-diff
 | `name` | profile 依赖名 / bundle 名 / 客户端模块 id | `@him666233/dsh-inline-diff` |
 | `dsh.bundle.patch` | 声明这是组合包（缺失则不算插件） | `./cordis.patch.yml` |
 | `cordis.patch.yml` insert 行的 `name` | Host 半侧模块名，必须等于包名 | `@him666233/dsh-inline-diff` |
-| `engines.dsh` | DSH 版本门槛 | `>=0.2.2-rc.1 <0.3.0` |
+| `engines.dsh` | DSH 版本门槛 | `>=0.4.1-alpha.2 <0.5.0` |
 | `exports["."]` | Host 半侧入口 | `./index.js` |
 | `dsh.client` + `exports["./client"]` | 浏览器半侧声明与入口 | `platform: web`，`./client.js` |
 | `exports["./locale/*.json"]` / `./icon` | 插件页展示的标题、描述与图标 | 已提供 |

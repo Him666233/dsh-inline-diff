@@ -278,21 +278,27 @@ export function EnhancedExpandedTool({ block, toolName, t, inspect }) {
  * 原生展示为通用 `DetailsRow` 的工具清单（目标/定时任务、运行时检查、
  * 会话/任务/终端查询、子代理控制、团队任务等）。它们自带 keyed 视图，节点回退
  * 永远看不到；当用户开启“其它工具调用”展开风格时，index.jsx 为这些 key 注册
- * 同一张展开卡。富结果视图（Read、todo、提问、图片）**有意保持原生**，不在此列
+ * 同一张展开卡。富结果视图（Read、todo、提问、图片、Office、present、
+ * run_code、cordis_define/run、cua、timeline_tasks）**有意保持原生**，不在此列
  * （README「工具视图注册」的边界）。
+ *
+ * 本清单对齐 DSH 0.4.0-rc.2 官方 `ui-tool/toolviews/details-row.tsx` 的全部
+ * key，并补上 0.4.0 新增/未在 DetailsRow 里但属于通用行的官方工具
+ * （cordis_inspect、terminal_send、user_terminal_*）。之后版本新增的、官方
+ * 没有视图的工具仍由 Host `/tools` + dynamic-tool-views.js 自动兜底。
  */
 export const ENHANCED_DETAILS_KEYS = [
   'create_goal', 'get_goal', 'update_goal',
   'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit',
   'schedule_delete', 'schedule_update',
-  'cordis_inspect_list', 'cordis_inspect_query', 'cordis_inspect_self',
-  'workflow', 'ralph',
+  'cordis_inspect', 'cordis_inspect_list', 'cordis_inspect_query', 'cordis_inspect_self',
   'session_event_read', 'session_event_search', 'session_event_trace',
   'session_search', 'session_trace',
-  'list_subagent_models', 'subagent', 'list_agents', 'send_message',
-  'interrupt_agent', 'spawn_teammate', 'wait_agent',
+  'list_subagent_models', 'subagent', 'subagent_fork', 'list_agents', 'send_message',
+  'session_send_message', 'interrupt_agent', 'spawn_teammate', 'wait_agent',
   'job_list', 'job_output', 'job_kill',
-  'terminal_open', 'terminal_read', 'terminal_list', 'terminal_signal', 'terminal_close',
+  'terminal_open', 'terminal_read', 'terminal_list', 'terminal_send', 'terminal_signal', 'terminal_close',
+  'user_terminal_list', 'user_terminal_read',
   'lsp',
   'team_task_create', 'team_task_get', 'team_task_update', 'team_task_list',
 ]
@@ -325,8 +331,13 @@ export const ENHANCED_GENERIC_KEYS = [
   'browser_navigate', 'browser_click', 'browser_type', 'browser_press',
   'browser_scroll', 'browser_snapshot', 'browser_screenshot', 'browser_console',
   'browser_network', 'browser_tabs', 'browser_close',
-  'working_directory', 'load_workspace_dependencies', 'plugin_manager', 'skill',
-  'exit_plan_mode', 'subagent_fork',
+  'stagehand_act', 'stagehand_extract', 'stagehand_navigate', 'stagehand_observe',
+  'stagehand_screenshot', 'stagehand_tabs',
+  'working_directory', 'load_workspace_dependencies', 'plugin_manager', 'plugin_market', 'skill',
+  'exit_plan_mode', 'subagent_oar',
+  'change_host', 'list_host', 'list_session', 'list_workspace', 'enter_worktree', 'exit_worktree',
+  'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource',
+  'im_history', 'im_members', 'im_read', 'im_read_file', 'im_read_image', 'im_reply', 'im_send', 'im_send_file',
   'squads_list', 'squads_read', 'squads_create', 'squads_update', 'squads_delete',
   'squad_member_add', 'squad_member_update', 'squad_member_remove',
   'squads_run_member', 'squads_run_squad',
@@ -394,4 +405,3 @@ export function InspectButton({ inspect, t }) {
     </button>
   )
 }
-

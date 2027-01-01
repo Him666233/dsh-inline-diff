@@ -22,9 +22,14 @@
 import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { supportedLanguages } from './languages.js'
-import { fetchReadRoots, fetchUpdateInfo, performUpdate, saveReadRoots } from './api.js'
-import { buildVersionRows, formatPublishedAt, installActionFor } from './updates.js'
-import { AUTHOR, AUTHOR_URL, REPO_URL, VERSION } from './project.js'
+import { fetchReadRoots, saveReadRoots } from './api.js'
+import { formatPublishedAt } from './updates.js'
+import {
+  getOfficialPluginNavigation,
+  getOfficialUpdateChannel,
+  subscribeOfficialUpdateChannel,
+} from './official-updates.js'
+import { AUTHOR, AUTHOR_URL, PACKAGE_NAME, REPO_URL, VERSION } from './project.js'
 import {
   currentTranscriptMode,
   getSettings,
@@ -768,67 +773,88 @@ function ReadRootsSection({ t }) {
 }
 
 /**
- * 版本与更新面板：点「检查更新」才请求 registry（Host 代理，60s 缓存），
- * 列出全部版本并标记 latest/当前/不可安装；选择任一版本后按“更新 / 回退 /
- * 重新安装”执行。Web 端由 Host 调用官方插桩 CLI 一键安装；桌面端 v1 只展示
- * 版本和可复制命令（官方要求先退出桌面端再改 desktop profile）。
+ * 版本与更新面板（1.5.0 起走官方渠道）。
+ *
+ * 不再由本插件请求 npm registry 或 spawn `dsh plugin`：这里调用的是 DSH 官方
+ * `ctx.remote.pluginManager.listVersions` / `updateBundle`（由 index.jsx 通过
+ * `remote:pluginManager` 安装到 official-updates.js 的渠道句柄），与官方「插件」
+ * 页的 Versions 区域同源，因此桌面端与 Web 端使用同一套官方更新实现、回滚与
+ * 重启语义。官方只列出比已装版本更新的 registry 版本；本地链接/Git 安装会返回
+ * not-updatable，面板给出明确说明。
  */
 function UpdateSection({ t }) {
-  const [info, setInfo] = useState(null)
+  const channel = useSyncExternalStore(subscribeOfficialUpdateChannel, getOfficialUpdateChannel, getOfficialUpdateChannel)
+  const [report, setReport] = useState(null)
   const [loading, setLoading] = useState(false)
-  const [installing, setInstalling] = useState(false)
-  const [error, setError] = useState('')
+  const [updating, setUpdating] = useState(null)
   const [selected, setSelected] = useState(null)
+  const [error, setError] = useState('')
   const [result, setResult] = useState(null)
 
-  const currentVersion = info?.current ?? VERSION
-  const rows = useMemo(() => (info === null ? [] : buildVersionRows(info, currentVersion)), [info, currentVersion])
+  const listed = report !== null && report.status === 'listed'
+  const currentVersion = listed && report.installed !== '' ? report.installed : VERSION
+  const rows = listed ? report.rows : []
   const selectedRow = rows.find(row => row.version === selected) ?? null
-  const action = selectedRow === null ? null : installActionFor(currentVersion, selectedRow.version)
-  const manualMode = info?.installer?.mode === 'manual'
+  const navigation = getOfficialPluginNavigation()
+
+  // 新一轮检查完成后：保留仍然可安装的旧选择，否则自动选中最新的可安装版本。
+  useEffect(() => {
+    if (!listed) {
+      setSelected(null)
+      return
+    }
+    setSelected(previous => (
+      previous !== null && report.rows.some(row => row.version === previous && row.installable)
+        ? previous
+        : report.rows.find(row => row.installable)?.version ?? null
+    ))
+  }, [report, listed])
 
   const resetFeedback = () => {
     setError('')
     setResult(null)
   }
 
-  const load = async (refresh) => {
-    if (loading === true || installing === true) return
+  const load = async () => {
+    if (loading === true || updating !== null) return
     resetFeedback()
-    setLoading(true)
-    const data = await fetchUpdateInfo(refresh)
-    setLoading(false)
-    if (data === null) {
-      setError(t('update.errorNetwork'))
+    if (channel === null) {
+      setError(t('update.channelUnavailable'))
       return
     }
-    setInfo(data)
-    const preferred = data.versions?.find(item => item.version === data.latest && item.installable !== false)
-      ?? data.versions?.find(item => item.installable !== false)
-    setSelected(preferred?.version ?? null)
+    setLoading(true)
+    const next = await channel.check(PACKAGE_NAME, currentVersion)
+    setLoading(false)
+    setReport(next)
+    if (next.status === 'refused' && next.problem === 'transport') setError(t('update.channelUnavailable'))
   }
 
   const install = async () => {
-    if (selectedRow === null || selectedRow.installable !== true || installing === true) return
+    if (channel === null || selectedRow === null || selectedRow.installable !== true || updating !== null) return
     resetFeedback()
-    setInstalling(true)
-    const response = await performUpdate(selectedRow.version)
-    setInstalling(false)
-    if (response === null) {
-      setError(t('update.errorNetwork'))
-      return
-    }
+    setUpdating(selectedRow.version)
+    const response = await channel.update(PACKAGE_NAME, selectedRow.version, { registry: listed ? report.registry : undefined })
+    setUpdating(null)
     setResult(response)
-    if (response.ok === true) setInfo(prev => (prev === null ? prev : { ...prev, current: response.installedVersion ?? prev.current }))
+    if (response.ok === true) {
+      // 官方安装完成后重新读取列表：更新已生效时官方会以新版本为 installed 返回。
+      const next = await channel.check(PACKAGE_NAME, response.installedVersion ?? currentVersion)
+      if (next.status === 'listed') setReport(next)
+    }
   }
 
-  const actionLabel = action === 'update'
-    ? t('update.updateTo', { version: selectedRow?.version ?? '' })
-    : action === 'rollback'
-      ? t('update.rollbackTo', { version: selectedRow?.version ?? '' })
-      : action === 'reinstall'
-        ? t('update.reinstall', { version: selectedRow?.version ?? '' })
-        : t('update.selectVersion')
+  const openOfficial = () => {
+    if (navigation === null) return
+    try {
+      navigation.openBundle(PACKAGE_NAME)
+    } catch {
+      // 官方插件页尚未就绪：保留在本设置页，无需报错。
+    }
+  }
+
+  const actionLabel = selectedRow === null
+    ? t('update.selectVersion')
+    : t('update.updateTo', { version: selectedRow.version })
 
   return (
     <div className="did-update">
@@ -837,92 +863,129 @@ function UpdateSection({ t }) {
           <div className="did-update-title">{t('update.title')}</div>
           <div className="did-update-sub">
             {t('update.current', { version: currentVersion })}
-            {typeof info?.latest === 'string' ? ` · ${t('update.latest')} v${info.latest}` : ''}
-            {typeof info?.dshVersion === 'string' ? ` · DSH ${info.dshVersion}` : ''}
+            {listed && typeof report.registry === 'string' && report.registry !== '' ? ` · ${t('update.viaOfficial')}` : ''}
           </div>
         </div>
-        <button
-          type="button"
-          className="did-update-check"
-          disabled={loading || installing}
-          onClick={() => load(true)}
-        >
-          {loading ? t('update.checking') : t('update.check')}
-        </button>
+        <div className="did-update-head-actions">
+          {navigation !== null ? (
+            <button type="button" className="did-update-check" onClick={openOfficial}>
+              {t('update.openOfficial')}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="did-update-check"
+            disabled={loading || updating !== null || channel === null}
+            onClick={load}
+          >
+            {loading ? t('update.checking') : t('update.check')}
+          </button>
+        </div>
       </div>
 
       {error !== '' ? <div className="did-settings-error">{error}</div> : null}
 
-      {info === null ? (
-        <div className="did-update-idle">{t('update.idleHint')}</div>
-      ) : (
+      {report === null ? (
+        <div className="did-update-idle">
+          {channel === null ? t('update.channelUnavailable') : t('update.idleHint')}
+        </div>
+      ) : report.status === 'refused' ? (
+        <div className="did-update-idle" data-warn="">
+          {report.problem === 'not-updatable'
+            ? t('update.notUpdatable')
+            : report.problem === 'not-found'
+              ? t('update.notFound')
+              : report.problem === 'transport' || report.problem === 'network'
+                ? t('update.channelUnavailable')
+                : t('update.checkFailed')}
+        </div>
+      ) : report.status === 'listed' ? (
         <Fragment>
-          <div className="did-update-list" role="listbox" aria-label={t('update.versions')}>
-            {rows.slice(0, 15).map(row => (
-              <button
-                key={row.version}
-                type="button"
-                role="option"
-                aria-selected={selected === row.version}
-                className="did-update-row"
-                data-selected={selected === row.version ? '' : undefined}
-                data-latest={row.latest ? '' : undefined}
-                data-current={row.current ? '' : undefined}
-                data-unavailable={row.installable ? undefined : ''}
-                disabled={!row.installable}
-                onClick={() => {
-                  resetFeedback()
-                  setSelected(row.version)
-                }}
-              >
-                <span className="did-update-ver">v{row.version}</span>
-                {row.latest ? <span className="did-update-badge">{t('update.latest')}</span> : null}
-                {row.current ? <span className="did-update-badge">{t('update.installed')}</span> : null}
-                {row.deprecated ? <span className="did-update-badge" data-warn="">{t('update.deprecated')}</span> : null}
-                {row.installable ? null : <span className="did-update-badge" data-warn="">{t('update.unavailable')}</span>}
-                <span className="did-update-date">{formatPublishedAt(row.publishedAt)}</span>
-              </button>
-            ))}
-          </div>
+          {rows.length === 0 ? (
+            <div className="did-update-result" data-ok="">{t('update.upToDate')}</div>
+          ) : (
+            <Fragment>
+              <div className="did-update-list" role="listbox" aria-label={t('update.versions')}>
+                {rows.slice(0, 15).map(row => (
+                  <button
+                    key={row.version}
+                    type="button"
+                    role="option"
+                    aria-selected={selected === row.version}
+                    className="did-update-row"
+                    data-selected={selected === row.version ? '' : undefined}
+                    data-latest={row.latest ? '' : undefined}
+                    data-current={row.current ? '' : undefined}
+                    data-unavailable={row.installable ? undefined : ''}
+                    disabled={!row.installable}
+                    title={row.incompatible !== null ? JSON.stringify(row.incompatible.requirements ?? {}) : undefined}
+                    onClick={() => {
+                      resetFeedback()
+                      setSelected(row.version)
+                    }}
+                  >
+                    <span className="did-update-ver">v{row.version}</span>
+                    {row.latest ? <span className="did-update-badge">{t('update.latest')}</span> : null}
+                    {row.current ? <span className="did-update-badge">{t('update.installed')}</span> : null}
+                    {row.prerelease ? <span className="did-update-badge">{t('update.prerelease')}</span> : null}
+                    {row.deprecated !== null ? <span className="did-update-badge" data-warn="">{t('update.deprecated')}</span> : null}
+                    {row.installable ? null : (
+                      <span className="did-update-badge" data-warn="">
+                        {row.reason === 'incompatible' ? t('update.incompatible') : t('update.unavailable')}
+                      </span>
+                    )}
+                    <span className="did-update-date">{formatPublishedAt(row.publishedAt)}</span>
+                  </button>
+                ))}
+              </div>
 
-          <div className="did-update-actions">
-            <span className="did-update-hint">{manualMode ? t('update.manualHint') : t('update.restartHint')}</span>
-            <button
-              type="button"
-              className="did-update-install"
-              disabled={selectedRow === null || selectedRow.installable !== true || installing || manualMode}
-              onClick={install}
-            >
-              {installing ? t('update.installing') : actionLabel}
-            </button>
-          </div>
+              <div className="did-update-actions">
+                <span className="did-update-hint">{t('update.officialHint')}</span>
+                <button
+                  type="button"
+                  className="did-update-install"
+                  disabled={selectedRow === null || selectedRow.installable !== true || updating !== null || loading}
+                  onClick={install}
+                >
+                  {updating !== null ? t('update.installing') : actionLabel}
+                </button>
+              </div>
 
-          {manualMode && typeof info?.installer?.command === 'string' ? (
-            <div className="did-update-manual">
-              <div className="did-update-manual-hint">{t('update.manualCommandHint', { profile: info?.profile?.name ?? 'desktop' })}</div>
-              <code className="did-update-command">{info.installer.command.replace('@<version>', `@${selectedRow?.version ?? '<version>'}`)}</code>
-            </div>
-          ) : null}
+              {report.omitted > 0 ? (
+                <div className="did-update-idle">{t('update.omitted', { n: report.omitted })}</div>
+              ) : null}
+            </Fragment>
+          )}
 
           {result !== null ? (
-            result.ok ? (
-              <div className="did-update-result" data-ok="">
-                {t('update.installOk', { version: result.installedVersion ?? selectedRow?.version ?? '' })}
+            result.ok === true ? (
+              <div className="did-update-result" data-ok="" data-restart={result.restartRequired ? '' : undefined}>
+                {result.restartRequired
+                  ? t('update.installRestart', { version: result.installedVersion ?? selectedRow?.version ?? '' })
+                  : t('update.installApplied', { version: result.installedVersion ?? selectedRow?.version ?? '' })}
               </div>
             ) : (
               <div className="did-settings-error">
                 {t('update.installFailed', { code: result.code ?? 'unknown' })}
-                {typeof result.command === 'string' ? <div className="did-update-manual-hint">{result.command}</div> : null}
+                {result.restore !== null && result.restore !== undefined ? (
+                  <div className="did-update-manual-hint">
+                    {result.restore.application !== 'failed' && result.restore.application !== 'cancelled'
+                      ? t('update.restored', { version: result.restore.version ?? '' })
+                      : t('update.restoreFailed')}
+                  </div>
+                ) : null}
+                {typeof result.diagnostic === 'string' && result.diagnostic !== '' ? (
+                  <details className="did-update-log">
+                    <summary>{t('update.log')}</summary>
+                    <pre>{result.diagnostic}</pre>
+                  </details>
+                ) : null}
               </div>
             )
           ) : null}
-          {typeof result?.logTail === 'string' && result.logTail !== '' ? (
-            <details className="did-update-log">
-              <summary>{t('update.log')}</summary>
-              <pre>{result.logTail}</pre>
-            </details>
-          ) : null}
         </Fragment>
+      ) : (
+        <div className="did-update-idle" data-warn="">{t('update.checkFailed')}</div>
       )}
     </div>
   )

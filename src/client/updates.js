@@ -1,13 +1,18 @@
 /**
  * 版本与更新功能的前端纯逻辑（可单测，不访问 DOM / 网络）。
  *
- * 职责：把 Host `/update/versions` 的响应收窄成设置页可直接渲染的行数据，
- * 并给出“当前版本 → 目标版本”应该显示哪个动作（更新 / 回退 / 重新安装）。
+ * 1.5.0 起插件不再自建 npm registry 查询与 CLI 安装通道：更新统一走 DSH 官方
+ * `pluginManager` Remote 的 `listVersions` / `updateBundle`（与官方「插件」页
+ * 的 Versions 区域完全同一条渠道，桌面端与 Web 端行为一致）。本模块只做两件
+ * 纯展示转换：
+ *   - 把官方 `PluginVersionList` 转成版本行（保留 incompatible / bundle /
+ *     deprecated / prerelease / tags 等官方字段语义）；
+ *   - 把官方 `PluginUpdateResult` 归一成成功 / 失败 / 是否需重启 / 回滚结果。
  *
  * 依赖：无。
  * 失败与回退：
  *   - 响应缺字段 / 版本号非法：跳过该行，绝不抛错；
- *   - 任意未知状态：按“不可安装”处理，安装按钮保持禁用；
+ *   - 任意未知状态：按“不可安装”或失败处理；
  *   - 日期非法：返回空串（不显示发布时间）。
  */
 
@@ -65,30 +70,41 @@ export function compareSemver(left, right) {
 }
 
 /**
- * 把 Host 响应转成带徽标/可安装标记的行（按版本降序）。
+ * 把官方 `PluginVersionList` 的版本项转成 UI 行数据（官方只返回比已装版本新的版本）。
+ * 语义与官方 Plugins 页一致：只有 `bundle === true` 且没有 `incompatible` 的版本可安装；
+ * deprecated / prerelease 只做提示，不阻止安装（由用户显式点击 Update）。
  *
- * @param {object|null|undefined} payload Host `/update/versions` 响应。
- * @param {string|null|undefined} currentVersion 当前已装版本。
- * @returns {Array<{version:string,latest:boolean,current:boolean,publishedAt:string|null,deprecated:boolean,enginesDsh:string|null,installable:boolean,reason:string|null}>}
+ * @param {unknown} list 官方 listVersions 返回值。
+ * @param {string} [fallbackInstalled] 备用当前版本（list.installed 缺失时使用）。
+ * @returns {Array<object>}
  */
-export function buildVersionRows(payload, currentVersion) {
+export function buildOfficialVersionRows(list, fallbackInstalled) {
   const rows = []
-  const versions = Array.isArray(payload?.versions) ? payload.versions : []
-  const latest = typeof payload?.latest === 'string' ? payload.latest : null
+  if (list === null || typeof list !== 'object' || list.status !== 'listed') return rows
+  const installed = typeof list.installed === 'string' ? list.installed : (typeof fallbackInstalled === 'string' ? fallbackInstalled : '')
+  const versions = Array.isArray(list.versions) ? list.versions : []
   for (const item of versions) {
     if (item === null || typeof item !== 'object') continue
     if (typeof item.version !== 'string' || parseSemver(item.version) === null) continue
-    const installable = item.installable !== false
-    const reason = installable
-      ? null
-      : item.bundleMissing === true ? 'bundle-missing' : 'unavailable'
+    if (item.version === installed) continue
+    const tags = Array.isArray(item.tags) ? item.tags.filter(tag => typeof tag === 'string') : []
+    const incompatible = item.incompatible !== null && typeof item.incompatible === 'object' ? item.incompatible : null
+    const bundle = item.bundle !== false
+    const installable = bundle && incompatible === null
+    const reason = installable ? null : incompatible !== null ? 'incompatible' : 'not-bundle'
     rows.push({
       version: item.version,
-      latest: item.version === latest || item.latest === true,
-      current: currentVersion !== null && currentVersion !== undefined && item.version === currentVersion,
+      latest: tags.includes('latest'),
+      current: false,
       publishedAt: typeof item.publishedAt === 'string' ? item.publishedAt : null,
-      deprecated: typeof item.deprecated === 'string' || item.deprecated === true,
-      enginesDsh: typeof item.enginesDsh === 'string' ? item.enginesDsh : null,
+      deprecated: typeof item.deprecated === 'string' ? item.deprecated : null,
+      prerelease: item.prerelease === true || (parseSemver(item.version)?.pre.length ?? 0) > 0,
+      tags,
+      bundle,
+      incompatible,
+      enginesDsh: incompatible !== null && typeof incompatible.requirements === 'object' && incompatible.requirements !== null
+        ? (typeof incompatible.requirements['engines.dsh'] === 'string' ? incompatible.requirements['engines.dsh'] : null)
+        : null,
       installable,
       reason,
     })
@@ -98,17 +114,86 @@ export function buildVersionRows(payload, currentVersion) {
 }
 
 /**
- * 目标版本相对当前版本的动作。
+ * 把官方 `PluginVersionList` 收窄成设置页可直接渲染的摘要。
  *
- * @param {string|null|undefined} currentVersion
- * @param {string|null|undefined} targetVersion
- * @returns {'update'|'rollback'|'reinstall'|null}
+ * @param {unknown} list 官方 listVersions 返回值。
+ * @param {string} [fallbackInstalled] 备用当前版本。
+ * @returns {{status:'listed',installed:string,registry:any,rows:Array<object>,omitted:number,hasUpdate:boolean} |
+ *   {status:'refused',problem:string,reason:string,attempts:Array<object>} |
+ *   {status:'invalid'}}
  */
-export function installActionFor(currentVersion, targetVersion) {
-  if (parseSemver(currentVersion) === null || parseSemver(targetVersion) === null) return null
-  const order = compareSemver(targetVersion, currentVersion)
-  if (order === 0) return 'reinstall'
-  return order > 0 ? 'update' : 'rollback'
+export function describeVersionList(list, fallbackInstalled) {
+  if (list === null || typeof list !== 'object') return { status: 'invalid' }
+  if (list.status === 'refused') {
+    return {
+      status: 'refused',
+      problem: typeof list.problem === 'string' ? list.problem : 'unknown',
+      reason: typeof list.reason === 'string' ? list.reason : '',
+      attempts: Array.isArray(list.attempts) ? list.attempts.filter(item => item !== null && typeof item === 'object') : [],
+    }
+  }
+  if (list.status !== 'listed') return { status: 'invalid' }
+  const installed = typeof list.installed === 'string' ? list.installed : (typeof fallbackInstalled === 'string' ? fallbackInstalled : '')
+  const rows = buildOfficialVersionRows(list, installed)
+  return {
+    status: 'listed',
+    installed,
+    registry: list.registry ?? null,
+    rows,
+    omitted: Number.isInteger(list.omitted) && list.omitted > 0 ? list.omitted : 0,
+    hasUpdate: rows.some(row => row.installable),
+  }
+}
+
+/**
+ * 把官方 `PluginUpdateResult` 归一成设置页展示所需的结果。
+ * 官方语义：`step === 'install'` 且 `result.application` 不是 failed/cancelled
+ * 即成功（applied / restart-required / overridden）；失败时 `restore` 表示官方
+ * 已自动把被移除的旧版本装回。
+ *
+ * @param {unknown} result 官方 updateBundle 返回值。
+ * @param {string} [requestedVersion] 本次请求的目标版本（result.to 缺失时兜底）。
+ * @returns {object}
+ */
+export function summarizeUpdateResult(result, requestedVersion = '') {
+  const fallbackTo = typeof requestedVersion === 'string' ? requestedVersion : ''
+  if (result === null || typeof result !== 'object') return { ok: false, code: 'invalid-result', to: fallbackTo }
+  const to = typeof result.to === 'string' ? result.to : fallbackTo
+  const from = typeof result.from === 'string' ? result.from : ''
+  const step = typeof result.step === 'string' ? result.step : ''
+  const change = result.result !== null && typeof result.result === 'object' ? result.result : null
+  const restore = result.restore !== null && typeof result.restore === 'object' ? result.restore : null
+  const restoreSummary = restore === null
+    ? null
+    : {
+        application: typeof restore.application === 'string' ? restore.application : 'failed',
+        version: typeof restore.version === 'string' ? restore.version : from,
+      }
+  if (change === null) return { ok: false, code: 'invalid-result', from, to, step, restore: restoreSummary }
+  const application = typeof change.application === 'string' ? change.application : 'failed'
+  const succeeded = step === 'install' && application !== 'failed' && application !== 'cancelled' && change.error === undefined
+  if (succeeded) {
+    return {
+      ok: true,
+      from,
+      to,
+      installedVersion: typeof change.version === 'string' && change.version !== '' ? change.version : to,
+      application,
+      restartRequired: application === 'restart-required' || application === 'overridden',
+      restartReason: typeof change.restartReason === 'string' ? change.restartReason : null,
+    }
+  }
+  const error = change.error !== null && typeof change.error === 'object' ? change.error : {}
+  return {
+    ok: false,
+    from,
+    to,
+    step,
+    application,
+    code: typeof error.code === 'string' ? error.code : (application === 'cancelled' ? 'cancelled' : 'update-failed'),
+    diagnostic: typeof error.diagnostic === 'string' ? error.diagnostic : '',
+    restore: restoreSummary,
+  }
 }
 
 /**

@@ -4,24 +4,24 @@
 
 > **原创声明（重要）**：本项目是**完全原创**的作品，与 [JanEickholt/dsh-inline-diff](https://github.com/JanEickholt/dsh-inline-diff) **以及任何其他同名插件、仓库或项目没有任何关系**。本项目没有参考、复制或移植上述项目；两者的实现方式、模块划分、代码组织与最终渲染效果完全不同。部分功能相似（对话内联差异展示）纯属**雷同巧合**——本项目是在完成实现之后搜索同类插件时，才发现存在同名/相似项目。本项目**不是**任何其他项目的衍生作品、复刻作品或分支。
 
-DeepSeek Harness 插件：为每次 `edit` / `write` / `str_replace_editor` 调用在对话中就地渲染内联差异卡片，自动识别文件语言（57 种）并做避开红绿的语法高亮，并提供左右对照、行内字符级高亮、移动块与被动行号说明、Read 行范围展示；命令、搜索、网页与通用工具调用还可切换为默认展开 IN/OUT 的「展开风格」，命令与工具卡片的输入/输出状态按段独立着色。**1.3.0 起界面与文档提供完整中英双语，并可在设置页独立切换语言；1.4.0 起默认「跟随 DSH」，并新增卡片/输出/弹窗动效以及设置页自带的版本检查、更新与回退；1.4.1 起第三方插件新增的工具（如 dsh-ssh 的 `ssh_*`、MCP 桥接工具）也会自动纳入展开风格，并新增工作区外额外可读目录设置。**
+DeepSeek Harness 插件：为每次 `edit` / `write` / `str_replace_editor` 调用在对话中就地渲染内联差异卡片，自动识别文件语言（57 种）并做避开红绿的语法高亮，并提供左右对照、行内字符级高亮、移动块与被动行号说明、Read 行范围展示；命令、搜索、网页与通用工具调用还可切换为默认展开 IN/OUT 的「展开风格」，命令与工具卡片的输入/输出状态按段独立着色。**1.3.0 起界面与文档提供完整中英双语，并可在设置页独立切换语言；1.4.0 起默认「跟随 DSH」并新增卡片/输出/弹窗动效；1.4.1 起第三方插件新增的工具（如 dsh-ssh 的 `ssh_*`、MCP 桥接工具）自动纳入展开风格并新增工作区外额外可读目录设置；1.5.0 起适配 DSH 0.4.0（工具清单改用 `ctx.tools.getAll()`、工作区多目录 environment、`apply_patch` 多文件差异卡片），更新面板改用 DSH 官方 `pluginManager` 更新渠道（桌面端与 Web 端共用 `listVersions` / `updateBundle`）。**
 
 - **作者**：[Him666233](https://github.com/Him666233)
 - **仓库**：[Him666233/dsh-inline-diff](https://github.com/Him666233/dsh-inline-diff)
 - **License**：MIT
 - **npm**：`@him666233/dsh-inline-diff`
-- **当前版本**：1.4.1
+- **当前版本**：1.5.0
 
 > 设置项中的「展开风格 / Expanded」指展开式、平板式、类现代编码代理的透明输出效果；项目不包含任何第三方产品品牌字样。
 
 ## 兼容性
 
-- **DSH 版本范围（`engines.dsh`）**：`>=0.2.2-rc.1 <0.3.0`
-- **实测版本**：`0.2.2-rc.5`（Web profile：第三方工具行、Read 原生行与设置项）；`0.2.2-rc.1`（桌面端 profile）与 `0.2.2-rc.2`（Web profile）为既有基线；Windows 11 实机跑通 `npm run check` 与 195 项测试，macOS 按代码级审计 + 三平台 CI 矩阵覆盖（无实机）
+- **DSH 版本范围（`engines.dsh`）**：`>=0.4.1-alpha.2 <0.5.0`（下限 0.4.1-alpha.2，上界封顶 `<0.5.0`）
+- **实测版本**：`0.4.1-alpha.2`（Web profile 复验：插件加载、`/dsh-inline-diff/api/ping` 与 `/tools`、历史会话回放 20 张文件卡片全部 `ok`、10 个 Read 行号角标、展开模式下 24 个增强行全部 `ok`）；`0.4.0-rc.2`（Web profile：插件加载、官方更新检查、`/tools` 返回 77 个工具含全部 `ssh_*`、`ssh_exec` / `ssh_list` / `ssh_upload` 与 `win_bash` 展开行、`apply_patch` 多文件差异卡片、Read 行号角标、设置页展开/原生即时切换均已实测）；Windows 11（Node 24.24.0）实机跑通 `npm run check` 与 204 项测试，macOS 按代码级审计 + 三平台 CI 矩阵覆盖（无实机）；桌面端与 Web 端共用官方 `pluginManager` Remote 更新链路（本次未重启桌面端复测）
 - 不在 `engines.dsh` 范围内时，DSH 加载器会拒绝加载本插件，不会静默运行未验证版本
-- 第三方插件新增的工具（dsh-ssh 的 `ssh_*`、MCP 桥接工具等）：只要 Host 全局可见且没有自己的视图，就自动按「其它工具调用」接管；第三方自带视图时让位，不覆盖。清单由 Host 的只读 `/dsh-inline-diff/api/tools` 提供，每 30 秒或窗口重新获得焦点时刷新。这些行复用「其它工具调用」的现有配置（语言、外壳/内部配色、浅色/深色/跟随外观、动效与过程折叠），不新增设置项
+- 第三方插件新增的工具（dsh-ssh 的 `ssh_*`、MCP 桥接工具等）：只要 Host 全局可见且没有自己的视图，就自动按「其它工具调用」接管；第三方自带视图时让位，不覆盖。清单由 Host 的只读 `/dsh-inline-diff/api/tools` 提供（1.5.0 起用 `ctx.tools.getAll()` 并合并活跃 Agent 作用域，兼容旧版 `definitions()` / `schemas()`），每 30 秒或窗口重新获得焦点时刷新。这些行复用「其它工具调用」的现有配置（语言、外壳/内部配色、浅色/深色/跟随外观、动效与过程折叠），不新增设置项
 - 桌面端与 Web UI 若使用不同 profile，需要分别安装
-- 不 shadow `conversation.chat.node` 的 tool-call 条目（官方 Tool 层拥有该条目并声明 `tool.call.toolview` 子槽，重复声明会抛错），只通过 keyed `tool.call.toolview` 注册接管工具行；内建工具行按设置接管，1.4.1 起 Host 全局可见且无自己视图的第三方工具由动态兜底接管，其余无法接管的工具（agent scope 注册、未开启展开风格、注册失败等）沿用官方通用行
+- 不 shadow `conversation.chat.node` 的 tool-call 条目（官方 Tool 层拥有该条目并声明 `tool.call.toolview` 子槽，重复声明会抛错），只通过 keyed `tool.call.toolview` 注册接管工具行；内建工具行按设置接管，第三方工具由动态兜底接管（1.5.0 起清单来自 `ctx.tools.getAll()` 并合并 Agent 作用域），其余无法接管的工具（未开启展开风格、视图注册失败等）沿用官方通用行
 - 与启动动画类插件互不接管 slot；动画关键帧使用独立命名空间（`dsh-inline-diff-*`），Read 范围观察器只响应 Read 行相关 DOM 变更，避免抢占启动动画的主线程
 - 与第三方主题共存：keyed `tool.call.toolview` 使用 priority `-100`，避免与同样注册工具视图的主题插件（如 claude-style 在 `-1` 注册）发生重复 key 冲突；卡片头部带 `aria-haspopup="false"` 豁免并只响应真实用户手势，避免主题在折叠动画结束时重放合成点击、把「放大 / 轨迹 / 文件路径」的点击变成折叠卡片
 
@@ -65,7 +65,8 @@ pnpm add link:/absolute/path/to/dsh-inline-diff/plugin
 
 ## 功能
 
-- edit / write / str_replace_editor 逐次内联差异，精确旧/新行号；每个修改点的行号列上方带「旧 / 新」图例（与行号列严格对齐；新建文件等只有一侧行号的修改点只显示对应一侧图例），删除行旧行号染红、增加行新行号染绿并加粗；
+- `apply_patch` 多文件差异卡片（1.5.0 新增）：从 `meta.diffs` 读取 update/delete/move 的上下文差异，并从补丁参数重建 Add File 新增内容；多文件补丁按文件分组显示路径、增删统计与 hunk，语言按第一个真实路径识别；单文件补丁用当前文件定位行号，多文件补丁提示行号待定；
+- edit / write / str_replace_editor 逐次内联差异（`apply_patch` 同样按「文件修改卡片」选项接管）
 - 紧凑行号栏与更清晰的卡片边框：内容内缩、代码起点更靠左，新增/删除色条仍通栏到边缘；
 - 行内字符级高亮，只有真正变化的片段标深红/深绿；同一处替换中共享的空白与标点并入改动区，连成连续高亮带，孤立的空白/标点差异不会被误标；
 - 移动块标注「移至/移自 旧/新 Lx–Ly」（单行移动按显示宽度判定，≥12 格才标注）；被动行号位移说明 `旧 Lx–Ly → 新 Lm–Ln · 行号顺延 ±N`；
@@ -94,12 +95,13 @@ pnpm add link:/absolute/path/to/dsh-inline-diff/plugin
 
 切换立即生效、无需刷新，不会改动 DSH 全局语言；默认跟随 DSH（DSH 中文时中文，其它语言时英文）；旧存档中从未明确选择过语言的会一次性迁移为跟随 DSH，曾明确选过的保留。文档语言：中文默认（本文件），英文见 [README.en.md](README.en.md)。设置页顶部同时展示一条醒目的原创声明：本项目为完全原创作品，与任何同名/相似插件（包括 [JanEickholt/dsh-inline-diff](https://github.com/JanEickholt/dsh-inline-diff)）没有任何关系。
 
-**版本与更新（1.4.0 新增）**：
+**版本与更新（1.5.0 起走官方渠道）**：
 
 | 操作 | 说明 |
 | --- | --- |
-| 检查更新 | Host 侧读取 npm 上 `@him666233/dsh-inline-diff` 的全部版本（60 秒缓存），标记最新 / 当前 / 已废弃 / 不可安装 |
-| 更新 / 回退 / 重装 | 选择任意版本后按版本关系显示对应动作；Web 端一键调用官方插件安装命令（失败自动回滚并显示日志），成功后提示重启 DSH；桌面端显示可复制命令（需先完全退出 DSH） |
+| 检查更新 | 直接调用 DSH 官方 `pluginManager.listVersions`（设置页与官方「插件」页同一 Remote 服务），只列出比当前版本更新的 registry 版本，显示最新 / 预发布 / 已废弃 / 与当前 DSH 不兼容标记与发布时间 |
+| 更新 | 调用官方 `pluginManager.updateBundle`；官方先校验目标版本存在、声明 bundle 且兼容当前 DSH，再执行安装并返回 applied / restart-required / 失败 / 自动回滚结果；桌面端与 Web 端共用同一官方实现 |
+| 注意 | 本地目录 / link / Git 安装不是 registry 包，官方返回 `not-updatable` 并提示改用官方「插件」页重装；官方渠道只提供更新版本，不提供回退或同版本重装；本插件不再自建 `/update/*` Host 路由、不再直接访问 npm registry、不 spawn CLI |
 
 四项展示风格：
 
@@ -112,7 +114,7 @@ pnpm add link:/absolute/path/to/dsh-inline-diff/plugin
 
 开启「其它工具调用 → 展开风格」时，若「过程折叠」仍为 DSH 原生，插件会自动把它切到「不折叠」，否则已完成的工具行会被 DSH 折叠组遮住。
 
-**额外可读目录（工作区外，1.4.1 新增）**：
+**额外可读目录（工作区外，1.5.0 兼容 DSH 0.4.0 environment）**：
 
 | 设置项 | 说明 |
 | --- | --- |
@@ -131,11 +133,11 @@ pnpm add link:/absolute/path/to/dsh-inline-diff/plugin
 
 ## 数据与限制
 
-插件默认没有网络请求或遥测，客户端不使用 `innerHTML` / `dangerouslySetInnerHTML` / `eval`；唯一例外是用户主动点击「检查更新 / 安装」时 Host 访问 npm registry 并调用本机 `dsh` CLI，请求只含包名/版本号，不发送会话内容、文件内容、密钥或设备信息。Host 只保留显示所需的修改前后文本到内存快照（LRU：最多 240 条、每侧上限 4MB，并限制总量 64MB），不落盘；Host 只读 API 受 DSH 浏览器信任边界（`connection` 准入，无该服务时回退本机 loopback 围栏）保护，展示读取只允许已注册 workspace 或设置页显式授权的额外可读目录，并有请求体 1MB、仅 JSON、10 秒读取超时、15 秒文件读超时与 8 并发上限。超大文件与超大单行在浏览器侧有物化预算（20 万行 / 单行 100 万字符），超限自动降级为差异块并提示原因，不会冻结页面。Host 只为 `edit` / `write` 保存快照，`str_replace_editor` 按工具元数据中的修改块展示并尽量定位行号，卡片与放大弹窗用「不保存执行快照」的专用说明（不是历史回放措辞）；应用重启后的历史回放同样会在放大弹窗内说明。极端情况下按「快照 → 当前文件读取 → 工具元数据差异块 → 明确说明」逐级回退；界面语言、设置存储、语法高亮同样有中文 / 默认值兜底，最终才显示可读的错误说明而不是静默失败。历史回放的行号按当前文件重新定位；若文件此后又被改动导致无法唯一定位，会显示「行号待定」并在弹窗说明只展示修改块。同一张卡片展示的是该次编辑的执行快照，不会随文件后续改动刷新；完整的显示行为说明（快照语义、刷新规则、行号图例、弹窗层级与滚动、性能提示）见仓库 [docs/display-behavior.md](https://github.com/Him666233/dsh-inline-diff/blob/main/docs/display-behavior.md)。
+插件自身默认没有网络请求或遥测，客户端不使用 `innerHTML` / `dangerouslySetInnerHTML` / `eval`；唯一例外是用户主动点击「检查更新 / 更新」时由官方 `pluginManager` Remote 按既有安全策略访问 registry 并安装，本插件不再直接访问 npm registry 或调用本机 CLI，请求不含会话内容、文件内容、密钥或设备信息。Host 只保留显示所需的修改前后文本到内存快照（LRU：最多 240 条、每侧上限 4MB，并限制总量 64MB），不落盘；Host 只读 API 受 DSH 浏览器信任边界（`connection` 准入，无该服务时回退本机 loopback 围栏）保护，展示读取只允许已注册 workspace（含其 0.4.0 environment 的全部目录）或设置页显式授权的额外可读目录，并有请求体 1MB、仅 JSON、10 秒读取超时、15 秒文件读超时与 8 并发上限。超大文件与超大单行在浏览器侧有物化预算（20 万行 / 单行 100 万字符），超限自动降级为差异块并提示原因，不会冻结页面。Host 只为 `edit` / `write` 保存快照，`str_replace_editor` 与 `apply_patch` 按工具元数据中的修改块展示并尽量定位行号（`apply_patch` 的 Add File 由补丁参数重建，多文件补丁不做行号定位），卡片与放大弹窗用「不保存执行快照」的专用说明（不是历史回放措辞）；应用重启后的历史回放同样会在放大弹窗内说明。极端情况下按「快照 → 当前文件读取 → 工具元数据差异块 → 明确说明」逐级回退；界面语言、设置存储、语法高亮同样有中文 / 默认值兜底，最终才显示可读的错误说明而不是静默失败。历史回放的行号按当前文件重新定位；若文件此后又被改动导致无法唯一定位，会显示「行号待定」并在弹窗说明只展示修改块。同一张卡片展示的是该次编辑的执行快照，不会随文件后续改动刷新；完整的显示行为说明（快照语义、刷新规则、行号图例、弹窗层级与滚动、性能提示）见仓库 [docs/display-behavior.md](https://github.com/Him666233/dsh-inline-diff/blob/main/docs/display-behavior.md)。
 
 动效方面：只给运行中卡片挂载、输出出现与弹窗打开加克制动画，历史回放与已结算卡片直接显示终态，系统「减少动效」下全部关闭。
 
-版本与更新方面：更新面板列出的是 npm 已发布版本；一键安装会用发布版覆盖当前 profile 中的安装（本地开发构建会被覆盖），安装后必须重启 DSH 生效；桌面端 v1 不提供运行中一键安装，只显示手动命令。
+版本与更新方面：更新面板与官方「插件」页同源，只列出 npm 上比当前已装版本更新的 registry 版本；本地目录 / link / Git 安装不提供原地更新（官方返回 `not-updatable`）；回退或同版本重装仍走官方「插件」页 / 官方 CLI；是否需要重启由官方 `PluginUpdateResult` 的 `application` / `restartReason` 决定，本插件不再附加独立版本白名单或签名校验。
 
 完整说明、内部架构与已知限制见仓库根目录 [README](https://github.com/Him666233/dsh-inline-diff#readme)。
 

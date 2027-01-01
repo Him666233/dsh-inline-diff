@@ -13,7 +13,7 @@
     "esbuild": "^0.28.2",
     "highlight.js": "^11.11.1"
   },
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Build workspace for the DSH Inline Diff plugin (inline diff cards, language detection, syntax highlighting).",
   "author": {
     "name": "Him666233",

@@ -33,7 +33,7 @@ import { FULL_VIEW_ROW_CAP, INLINE_ROW_CAP, gutterSides } from './diff.js'
 import { InspectButton } from './enhanced-tools.jsx'
 import { getDiffHighlighter, tokensForRow } from './highlight.js'
 import { detectLanguage, languageInfo } from './languages.js'
-import { buildCardModel, deriveCall, operationKey, stateKeyOf } from './model.js'
+import { applyPatchFileList, buildCardModel, deriveCall, operationKey, stateKeyOf } from './model.js'
 import { pulsePhase } from './motion.js'
 import { backdropProxyProps, fxRootProps, surfaceProps } from './surfaces.js'
 import { usePulseSync } from './use-pulse-sync.js'
@@ -555,8 +555,8 @@ function SideBySide({ diff, mode, pathLabel, t, highlighter }) {
           <Fragment key={hunk.index}>
             {hunk.gapBefore !== null && hunk.gapBefore !== undefined ? <GapBand gap={hunk.gapBefore} t={t} /> : null}
             <div className="did-bar">
-              <span className="did-bar-file" title={pathLabel || undefined}>
-                {pathLabel}
+              <span className="did-bar-file" title={(hunk.displayPath ?? pathLabel) || undefined}>
+                {hunk.displayPath ?? pathLabel}
               </span>
               <span className="did-bar-range">
                 {t('hunk.i', { i: hunk.index, n: diff.hunks.length })} · {hunkRangeText(hunk, t)}
@@ -605,6 +605,7 @@ function modalPayloadOf(model) {
     titleKey: model.titleKey,
     filePath: model.filePath,
     absolutePath: model.absolutePath,
+    languagePath: model.languagePath,
     operation: model.operation,
     status: model.status,
     source: model.source,
@@ -632,30 +633,43 @@ export function InlineDiffCard(props) {
   const [snapshot, setSnapshot] = useState(undefined)
   const [fileText, setFileText] = useState(null)
   const [collapsed, setCollapsed] = useState(false)
-  const requested = useRef(false)
+  // 历史回放时用于定位行号的“当前文件”路径。提前算成稳定的原始字符串，
+  // 不让 effect 依赖每次渲染都可能换引用的 call.args / call.meta 对象——
+  // 否则 effect 会在快照请求完成前被清理，requested 守卫又拦住重试，导致
+  // 快照永远不落到卡片上（write 新文件卡片会误显示「内容无变化」）。
+  const metaPathForRead = call.meta !== null && typeof call.meta === 'object' && typeof call.meta.path === 'string' ? call.meta.path : ''
+  let readTargetPath = metaPathForRead
+  if (readTargetPath === '') {
+    const argPath = call.args !== null && typeof call.args === 'object'
+      ? (typeof call.args.file_path === 'string' ? call.args.file_path : (typeof call.args.path === 'string' ? call.args.path : ''))
+      : ''
+    readTargetPath = argPath
+    if (readTargetPath === '' && call.name === 'apply_patch') {
+      const paths = applyPatchFileList(call.args)
+      // 多文件补丁无法用单一“当前文件”定位行号；只在单文件时读取。
+      if (paths.length === 1) readTargetPath = paths[0]
+    }
+  }
 
   useEffect(() => {
-    if (requested.current) return
     if (!call.settled || call.isError) return
-    requested.current = true
     let alive = true
+    setSnapshot(undefined)
+    setFileText(null)
     const run = async () => {
       const captured = await cachedSnapshot(sessionId, call.callId)
       if (!alive) return
       setSnapshot(captured ?? null)
-      if (captured === null) {
-        const metaPath = call.meta !== null && typeof call.meta === 'object' && typeof call.meta.path === 'string' ? call.meta.path : ''
-        if (metaPath !== '' && typeof cwd === 'string' && cwd !== '') {
-          const read = await cachedFileText(cwd, metaPath)
-          if (alive && read !== null && read.kind === 'text') setFileText(read.text)
-        }
+      if (captured === null && readTargetPath !== '' && typeof cwd === 'string' && cwd !== '') {
+        const read = await cachedFileText(cwd, readTargetPath)
+        if (alive && read !== null && read.kind === 'text') setFileText(read.text)
       }
     }
     void run()
     return () => {
       alive = false
     }
-  }, [call.settled, call.isError, call.callId, call.meta, cwd, sessionId])
+  }, [call.settled, call.isError, call.callId, readTargetPath, cwd, sessionId])
 
   const model = useMemo(() => buildCardModel({
     block,
@@ -671,8 +685,8 @@ export function InlineDiffCard(props) {
   // 语言识别以路径优先，内容兜底（shebang 与特殊文件名）；detectLanguage 对
   // 畸形路径也不抛错，因此卡片可以在任意状态下安全调用。
   const languageId = useMemo(
-    () => detectLanguage(model.absolutePath ?? model.filePath, model.diff?.afterText ?? model.diff?.beforeText ?? ''),
-    [model.absolutePath, model.filePath, model.diff],
+    () => detectLanguage(model.languagePath || model.absolutePath || model.filePath, model.diff?.afterText ?? model.diff?.beforeText ?? ''),
+    [model.languagePath, model.absolutePath, model.filePath, model.diff],
   )
   // 高亮句柄为 null 表示“不高亮”：行按纯文本默认前景色渲染（与关闭语法高亮
   // 时完全一致），颜色仍随浅色/深色外观可读。
@@ -824,7 +838,7 @@ export function InlineDiffCard(props) {
                       hunk={part.hunk}
                       rows={part.rows}
                       t={t}
-                      pathLabel={model.filePath}
+                      pathLabel={typeof part.hunk.displayPath === 'string' && part.hunk.displayPath !== '' ? part.hunk.displayPath : model.filePath}
                       highlighter={highlighter}
                       key={part.key}
                     />
@@ -872,7 +886,7 @@ export function DiffModal({ t }) {
   const languageId = useMemo(
     () => (payload === null
       ? null
-      : detectLanguage(payload.absolutePath ?? payload.filePath, payload.diff?.afterText ?? payload.diff?.beforeText ?? '')),
+      : detectLanguage(payload.languagePath || payload.absolutePath || payload.filePath, payload.diff?.afterText ?? payload.diff?.beforeText ?? '')),
     [payload],
   )
   const highlighter = useMemo(

@@ -1154,6 +1154,9 @@ export function diffFromMeta(diffs, fileLines) {
     annotateIntraLine(rows)
     const hunk = makeHunk(rows, 1, 1, null)
     hunk.index = i + 1
+    // 保留来源文件路径：apply_patch 的 meta.diffs 可跨多个文件，卡片/弹窗按
+    // hunk 显示对应文件名（单文件工具该值与模型 filePath 相同，不影响旧行为）。
+    if (typeof diff.path === 'string' && diff.path !== '') hunk.path = diff.path
     added += hunk.added
     removed += hunk.removed
     hunks.push(hunk)

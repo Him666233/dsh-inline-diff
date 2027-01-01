@@ -88,6 +88,7 @@ function createHarness(options = {}) {
       if (name === 'connection') return options.connection
       if (name === 'tools') return options.tools
       if (name === 'workspaceRegistry') return options.workspaceRegistry
+      if (name === 'agents') return options.agents
       return undefined
     },
   }
@@ -340,45 +341,18 @@ test('update endpoints are protected by the same trust boundary before any work'
   assert.equal(crossSite.status, 403)
 })
 
-test('update install rejects malformed versions before touching the registry', async () => {
+test('self-hosted update endpoints are removed: updates use the official pluginManager channel', async () => {
   const harness = createHarness()
-  for (const version of ['not-a-version', '1.2', '1.2.3.4', 'x'.repeat(200), 42, null, ['1.2.3']]) {
-    const response = await call(harness, postBody(`${API}/update/install`, { version }))
-    assert.equal(response.status, 400)
-    assert.equal(json(response).code, 'invalid-version', `version=${JSON.stringify(version)}`)
-  }
-})
-
-test('update install requires a known profile context before spawning anything', async () => {
-  // 在 DSH 自己的终端/desktop 里跑 npm test 时，DSH_PROFILE / DSH_HOME 会被继承，
-  // 插件会（按设计）解析出 profile 上下文，测试就测不到“未知 profile”分支。
-  // 这里临时清掉这两个环境变量，保证测试在任何宿主环境下都是同一个断言。
-  const savedProfile = process.env.DSH_PROFILE
-  const savedHome = process.env.DSH_HOME
-  delete process.env.DSH_PROFILE
-  delete process.env.DSH_HOME
-  try {
-    const harness = createHarness()
-    const response = await call(harness, postBody(`${API}/update/install`, { version: '1.4.0' }))
-    assert.equal(response.status, 400)
-    assert.equal(json(response).code, 'profile-unknown')
-  } finally {
-    if (savedProfile === undefined) delete process.env.DSH_PROFILE
-    else process.env.DSH_PROFILE = savedProfile
-    if (savedHome === undefined) delete process.env.DSH_HOME
-    else process.env.DSH_HOME = savedHome
-  }
-})
-
-test('update install only accepts application/json', async () => {
-  const harness = createHarness()
-  const response = await call(harness, {
-    method: 'POST',
-    url: `${API}/update/install`,
-    headers: { 'content-type': 'text/plain' },
-    body: JSON.stringify({ version: '1.4.0' }),
-  })
-  assert.equal(response.status, 415)
+  const get = await call(harness, { method: 'GET', url: `${API}/update/versions` })
+  assert.equal(get.status, 405)
+  const post = await call(harness, postBody(`${API}/update/install`, { version: '1.5.0' }))
+  assert.equal(post.status, 404)
+  assert.equal(json(post).error, 'unknown action')
+  // 旧实现依赖 child_process.spawn / npm registry；现在 Host 半侧不再包含更新安装逻辑。
+  const source = await import('node:fs/promises').then(fs => fs.readFile(new URL('../plugin/index.js', import.meta.url), 'utf8'))
+  assert.equal(source.includes('node:child_process'), false)
+  assert.equal(source.includes('/update/install'), false)
+  assert.equal(source.includes('/update/versions'), false)
 })
 
 test('POST requires an application/json content type (blocks cross-site simple requests)', async () => {
@@ -572,6 +546,45 @@ test('read route only serves registered workspaces when the registry is mounted'
   const legacy = createHarness()
   const legacyAllowed = await call(legacy, postBody(`${API}/read`, { cwd: workspace, path: 'hello.txt' }))
   assert.equal(legacyAllowed.status, 200)
+})
+
+test('read route accepts every directory of a DSH 0.4 workspace environment', async () => {
+  // 0.4.0：Workspace 不再有 path，目录挂在 defaultEnvironmentId 指向的 environment.resources。
+  const secondRoot = join(sandbox, 'second-root')
+  await mkdir(secondRoot, { recursive: true })
+  await writeFile(join(secondRoot, 'second.txt'), 'second\n', 'utf8')
+  const environments = {
+    get(id) {
+      if (id !== 'env-1') return undefined
+      return { id: 'env-1', resources: [{ kind: 'dir', path: workspace }, { kind: 'dir', path: secondRoot }] }
+    },
+    mainDirectory(id) {
+      if (id !== 'env-1') throw new Error('unknown environment')
+      return workspace
+    },
+  }
+  const registry = {
+    list: () => [{ id: 'ws-1', title: 'project', defaultEnvironmentId: 'env-1' }],
+    environments,
+  }
+  const harness = createHarness({ workspaceRegistry: registry })
+
+  const main = await call(harness, postBody(`${API}/read`, { cwd: workspace, path: 'hello.txt' }))
+  assert.equal(main.status, 200)
+  assert.equal(json(main).kind, 'text')
+
+  const second = await call(harness, postBody(`${API}/read`, { cwd: secondRoot, path: 'second.txt' }))
+  assert.equal(second.status, 200)
+  assert.equal(json(second).text, 'second\n')
+
+  const outside = await call(harness, postBody(`${API}/read`, { cwd: sandbox, path: 'outside.txt' }))
+  assert.equal(outside.status, 403)
+  assert.equal(json(outside).error, 'workspace is not registered')
+
+  // environments 缺失/损坏时 fail-closed（不因模型变化而放开任意目录）。
+  const envBroken = createHarness({ workspaceRegistry: { list: () => [{ id: 'ws-1', defaultEnvironmentId: 'missing' }], environments: { get: () => { throw new Error('boom') } } } })
+  const broken = await call(envBroken, postBody(`${API}/read`, { cwd: workspace, path: 'hello.txt' }))
+  assert.equal(broken.status, 403)
 })
 
 test('read route rejects missing cwd/path explicitly', async () => {
@@ -1007,11 +1020,13 @@ test('the registered route stays a same-origin prefix handler with no redirect',
 // 8. Third-party tool catalog (/tools)
 // ---------------------------------------------------------------------------
 
-test('GET /tools lists visible host tool names for third-party tool views', async () => {
+test('GET /tools lists visible host tool names via tools.getAll() on DSH 0.4+', async () => {
   let calls = 0
+  const scopes = []
   const tools = {
-    definitions() {
+    getAll(scope) {
       calls += 1
+      scopes.push(scope)
       return [
         { name: 'read' },
         { name: 'ssh_exec' },
@@ -1028,6 +1043,7 @@ test('GET /tools lists visible host tool names for third-party tool views', asyn
   const first = await call(harness, { method: 'GET', url: `${API}/tools` })
   assert.equal(first.status, 200)
   assert.deepEqual(json(first), { ok: true, tools: ['read', 'ssh_exec', 'ssh_list'] })
+  assert.deepEqual(scopes, [undefined])
 
   // 第二次请求命中 Host 缓存：不再调用 tools 服务。
   const second = await call(harness, { method: 'GET', url: `${API}/tools` })
@@ -1038,6 +1054,27 @@ test('GET /tools lists visible host tool names for third-party tool views', asyn
   harness.emitToolsChange()
   await call(harness, { method: 'GET', url: `${API}/tools` })
   assert.equal(calls, 2)
+})
+
+test('GET /tools unions agent-scoped root listings on DSH 0.4+', async () => {
+  const tools = {
+    getAll(scope) {
+      if (scope === undefined) return [{ name: 'read' }, { name: 'run_code' }]
+      if (scope.id === 'agent-1') return [{ name: 'ssh_exec' }]
+      throw new Error('root unavailable for this agent')
+    },
+  }
+  const harness = createHarness({ tools, agents: { list: () => [{ id: 'agent-1' }, { id: 'agent-2' }] } })
+  const res = await call(harness, { method: 'GET', url: `${API}/tools` })
+  assert.equal(res.status, 200)
+  assert.deepEqual(json(res).tools, ['read', 'run_code', 'ssh_exec'])
+})
+
+test('GET /tools keeps the legacy definitions()/schemas() fallback for older DSH', async () => {
+  const legacyDefinitions = createHarness({ tools: { definitions: () => [{ name: 'ssh_list' }, { name: 'ssh_exec' }] } })
+  assert.deepEqual(json(await call(legacyDefinitions, { method: 'GET', url: `${API}/tools` })).tools, ['ssh_exec', 'ssh_list'])
+  const legacySchemas = createHarness({ tools: { schemas: () => [{ name: 'ssh_cluster' }] } })
+  assert.deepEqual(json(await call(legacySchemas, { method: 'GET', url: `${API}/tools` })).tools, ['ssh_cluster'])
 })
 
 test('GET /tools stays behind the browser trust boundary', async () => {

@@ -96,6 +96,22 @@ for (const file of await textTargets()) {
   console.log(`updated ${file.slice(root.length + 1)}`)
 }
 
+// 浏览器侧 project.js 也保存包名（官方更新渠道的 Remote 调用目标），改名时同步。
+const projectFile = join(root, 'src', 'client', 'project.js')
+try {
+  const projectText = await readFile(projectFile, 'utf8')
+  const nextProjectText = projectText.replace(
+    /export const PACKAGE_NAME = '[^']*'/,
+    `export const PACKAGE_NAME = '${next}'`,
+  )
+  if (nextProjectText !== projectText) {
+    await writeFile(projectFile, nextProjectText, 'utf8')
+    console.log('updated src/client/project.js')
+  }
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error
+}
+
 const built = spawnSync(process.execPath, [join(root, 'build.mjs')], { cwd: root, stdio: 'inherit' })
 if (built.status !== 0) {
   console.error('\npackage name was written, but the artifact build failed; fix the build error and re-run `node build.mjs`')

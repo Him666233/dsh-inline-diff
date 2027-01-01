@@ -6,6 +6,7 @@
 
 | 版本 | 发布日期 | 摘要 |
 | --- | --- | --- |
+| [1.5.0] | 2027-01-02 | 适配 DSH 0.4.0-rc.2：Host `/tools` 改用 `ctx.tools.getAll()`（含 Agent 作用域与旧版回退），`/read` 支持 workspace environments 多目录，工具清单对齐 0.4.0 新增工具，新增 `apply_patch` 多文件内联差异卡片；更新面板整体改用 DSH 官方 `pluginManager.listVersions` / `updateBundle` 渠道（桌面端与 Web 端共用，移除自建 `/update/*`、npm registry 查询与 CLI spawn）；`engines.dsh` 升至 `>=0.4.1-alpha.2 <0.5.0`（下限提到 0.4.1-alpha.2，上界保持 `<0.5.0`；0.4.1-alpha.2 复验通过），204 项测试 |
 | [1.4.1] | 2026-11-21 | 第三方工具自动兼容（Host `/tools` 工具清单 + 动态 keyed 视图补注册；dsh-ssh 的 `ssh_*`、MCP 桥接工具等无需逐个适配；官方富卡片与第三方自带视图让位）、额外可读目录设置（工作区外历史回放）、代码字体 / LF-CRLF / 反向代理前缀 / POSIX 进程组修复、三平台 CI、DSH 0.2.2-rc.5 实测、测试增至 195 项 |
 | [1.4.0] | 2026-11-12 | 卡片/输出/弹窗动效（遵循减少动效偏好）、设置页自带版本检查与一键更新/回退、默认界面语言改为跟随 DSH（含旧存档迁移）、行内改动片段语法高亮与强制反色外壳可读性修复、DSH 0.2.2-rc.2 验证 |
 | [1.3.0] | 2026-11-08 | 中英双语界面与设置页语言切换（默认中文）、英文文档与双语截图、原创声明、安全加固（2 HIGH + 3 MEDIUM）、详细中文注释与多级回退、首次发布 npm 包 |
@@ -24,6 +25,49 @@
 | [0.2.1] | 2026-11-03 | 安装与样式修复 |
 | [0.2.0] | 2026-11-03 | 展开风格与工具行配置 |
 | [0.1.0] | 2026-11-02 | 内部原型 |
+
+## [1.5.0] - 2027-01-02
+
+### 适配 DSH 0.4.0-rc.2
+
+- **对照源码**：官方仓库 `deepseek-ai/deepseek-harness` tag `dsh-v0.4.0-rc.2`（commit `29eacede0b60be1d4943f53ab40854d55a207ffd`），逐项核对 `docs/upgrade-guide/v0.2.2-rc.5 … v0.4.0-rc.2`、`packages/core/tools`、`packages/workspace/workspace`、`packages/client/ui-tool`、`packages/client/ui-slots`、`packages/boot/plugin-manager` 与 `packages/client/ui-plugin-manager` 的实现；审查用源码克隆已在收尾时移除，不进入交付物。
+- **工具清单读取重写（第三方工具失效的根因）**：DSH 0.4.0 移除了 `tools.definitions()` / `tools.schemas()`，旧的 `/dsh-inline-diff/api/tools` 恒返回空数组，导致 dsh-ssh 的 `ssh_*`、MCP 等第三方工具的动态展开视图全部注册失败、只剩官方通用行。现在优先调用 `ctx.tools.getAll()`（并合并 `ctx.agents.list()` 中各活跃 Agent 作用域看到的条目），仍保留旧版 `definitions()` / `schemas()` 回退；`tools/change` 照常失效缓存。
+- **工作区读取适配多目录 environment**：DSH 0.4.0 的 `Workspace` 不再带 `path`，目录挂在 `defaultEnvironmentId` 指向的 `environment.resources`。`/read` 的 workspace 白名单现在读取每个 workspace 默认 environment 的全部目录（并兼容旧版 `workspace.path` 与 `environments.mainDirectory()` 回退）；此前在 0.4.0 上 `/read` 恒 403，历史回放/Read 行号角标/全文对照全部降级，现已恢复。
+- **内建工具清单对齐 0.4.0**：`ENHANCED_DETAILS_KEYS` 补齐官方 DetailsRow 的 `cordis_inspect`、`subagent_fork`、`session_send_message`、`terminal_*` 等全部 key，并加入 `terminal_send`、`user_terminal_list`、`user_terminal_read`；`ENHANCED_GENERIC_KEYS` 加入 `plugin_market`、`change_host`、`list_host`、`list_session`、`list_workspace`、`enter_worktree`、`exit_worktree`、`subagent_oar`、stagehand_*、MCP 资源工具与 im_* 等 0.4.0 新增工具；移除已不存在的 `workflow` / `ralph`。官方富结果卡片（read、read_image、todo_write、ask_user_question、Office/document_*、present、run_code/cua_run_code、cordis_define/run/stop/undefine、cua、timeline_tasks）继续让位保持原生。
+- **`apply_patch` 多文件内联差异卡片（新功能）**：DSH 0.4.0 默认提供 `apply_patch` 文件修改工具。现在它由「文件修改卡片」选项接管（可切回 DSH 原生）：从 `meta.diffs` 读取 update/delete/move 的上下文差异，并从补丁参数重建 Add File 的新增内容；多文件补丁按文件分组显示各自路径、增删统计与 hunk，语言按第一个真实路径识别，放大弹窗同样按文件标注；单文件补丁会读取当前文件定位行号，多文件补丁提示行号待定；畸形补丁/元数据安全回退不抛错。
+- **0.4.0 工具 block 形状兼容**：`deriveCall` 兼容新的惰性参数读取器 `block.args`（`keys()` / `value()`，流式准备阶段也能显示已到达的字段）与权威 `block.name`（`block.call` 在窗口截断时可能为 null）；旧版 `call.argsRaw` / 测试夹具继续可用。`title.applyPatch` 与相关提示补齐中英文。
+- **版本范围**：`engines.dsh` 由 `>=0.2.2-rc.1 <0.3.0` 调整为 `>=0.4.1-alpha.2 <0.5.0`（最初定为 `>=0.4.0-rc.2 <0.5.0`，随后按 DSH 最新发布把下限提高到 `0.4.1-alpha.2`，上界保持 `<0.5.0` 封顶），在 0.4.1-alpha.2 上不再依赖 `compatibility.json` 版本豁免；`engines.dsh` 更新后旧宿主会拒绝加载（1.5.0 使用 0.4.0 的 `getAll()` 与官方更新渠道）。
+
+### 实测反馈修复（DSH 0.4.0 真实会话）
+
+- **写文件卡片误显示「内容无变化」**：0.4.0 的惰性参数视图 `PartialArguments.value(key)` 按设计只返回非字符串的 JSON 值，字符串字段（`write.content`、`edit.old_string/new_string`、`apply_patch.patch`）必须用 `text(key)` 读取。`materializeLazyArgs` 原先只调 `value()`，导致字符串参数全部丢失，`write` 新文件卡片在没有快照时退化成「内容无变化」。现已按 `value() → text()` 读取字符串，并在有 `argsRaw` 时用完整 JSON 补齐惰性视图；`write` 新文件卡片可按参数重建 `+N −0` 的新建差异。
+- **快照请求被 effect 清理取消**：`InlineDiffCard` 的快照 effect 依赖了每次渲染可能换引用的 `call.args` / `call.meta` 对象，并且用 `requested` ref 阻止重试；流式更新或重渲染时 cleanup 把 `alive` 置为 false，快照 Promise 返回后被丢弃，`requested` 又让后续渲染不再请求，于是 `write`/`edit` 卡片只能走元数据兜底（新建文件因此显示无变化）。现在只依赖 `call.settled/isError/callId`、稳定的 `readTargetPath` 字符串、`cwd`、`sessionId`，移除 `requested` 守卫，并支持路径变化时重新读取。
+- 真实会话复验（DSH 0.4.0-rc.2 Web profile）：根会话 10 次 write + 10 次 edit 均为 `ok`，write 新建文件卡片显示实际 `+N −0` 差异、edit 卡片显示精确旧/新行号；4 个子代理会话各 10 次 write + 10 次 edit 全部 `ok`，子会话继承同一套展示设置（Read 行号角标各 10 个、展开风格下 `ssh_list` / `ssh_cluster` / `win_bash` / `team_task_*` 行均正常）；`tests/model.test.mjs` 改为模拟真实 `PartialArguments` 字符串语义并新增 write 惰性参数回退用例，测试增至 **204 项**。
+
+### 需求版本范围上移（DSH 0.4.1-alpha.2）
+
+- **`engines.dsh`**：由 `>=0.4.0-rc.2 <0.5.0` 调整为 `>=0.4.1-alpha.2 <0.5.0`。下限提高到最新发布的 `0.4.1-alpha.2`（npm dist-tag `alpha`，2027-01-01 发布；`latest` 仍为 `0.4.0-rc.2`）；上界保持 `<0.5.0` 封顶：`0.5.0` 尚未发布，且 0.4.1-alpha.1 / alpha.2 的官方升级指南列出 29 项变更（含 Cordis fiber、组件、服务宿主等破坏性调整），没有依据宣称兼容 0.5.x，因此不放开上界。
+- **兼容性验证（0.4.1-alpha.2）**：在独立临时 `DSH_HOME`（profile 仅含官方 bundles + 本插件）启动 DSH `0.4.1-alpha.2` Web profile：Host/Client 正常加载（控制台 `[dsh-inline-diff] client 1.5.0 · enhanced presentation`）、`/dsh-inline-diff/api/ping` 与 `/tools` 返回正常；打开真实历史会话（含第三轮文件测试）回放 20 张文件卡片全部 `ok`（10 张 write 新建差异如 `+4−0`，10 张 edit 行号正常）、10 个 Read 行号角标；展开模式下 24 个增强行全部 `ok`（`win_bash` 15、`job_output` 5、`job_list` 1、`list_agents` 1、`team_task_list` 2），`read` / `todo_write` 保持官方富卡片；0.4.1-alpha.2 升级指南的变更未影响本插件使用的公开 API。
+- **影响**：按 DSH 的 `semver.satisfies(version, range, { includePrerelease: true })` 判定，`0.4.0-rc.2` 与更早 DSH 不再被 1.5.0 接受；运行 0.4.0-rc.2 的实例需要先把宿主升级到 `0.4.1-alpha.2`（或更高 0.4.x）才能加载本版本。
+
+### 更新系统切换为 DSH 官方渠道
+
+- **移除自建更新实现**：删除 Host 的 `GET /dsh-inline-diff/api/update/versions`、`POST /dsh-inline-diff/api/update/install`、npm registry 抓取与缓存、`spawn` 官方 CLI、profile 解析、桌面端手动命令等全部逻辑；Host 不再有更新安装路由，也不再导入 `node:child_process`。
+- **设置页走官方 `pluginManager`**：新增 `src/client/official-updates.js`，通过可选 `ctx.inject(['remote', 'remote:pluginManager'])` 安装渠道句柄，设置页「版本与更新」调用官方 `listVersions(package, {})` 与 `updateBundle(package, version, { registry })`。桌面端与 Web 端使用同一官方 Remote 服务（桌面端由 Desktop shell 的官方包管理器事实驱动），共享官方的版本校验、安装、自动回滚、`restart-required`、构建脚本审批与 HMR 语义。
+- **只呈现官方语义**：只列出比当前版本更新的 registry 版本；标记 latest / 预发布 / 已废弃 / 与当前 DSH 不兼容（含 `engines.dsh` 提示）；更新结果按官方 `application` 区分「已生效」与「重启 DSH 后生效」，失败显示错误码与官方诊断，并显示官方是否自动回滚成功；本地目录/link/Git 安装收到官方 `not-updatable` 时给出明确说明。不再提供回退旧版本/同版本重装/手动命令（官方 `updateBundle` 只接受更新版本）。
+- **官方插件页入口**：可选 `ctx.inject(['pluginNavigation'])`，设置页提供「打开官方插件页」按钮，通过官方 `pluginNavigation.openBundle(packageName)` 跳到官方插件详情页（含官方 Versions 区域）。
+- **包名同步**：`src/client/project.js` 新增 `PACKAGE_NAME` 常量，`scripts/set-package-name.mjs` 改名时同步更新；设置页调用官方渠道不再依赖写死的旧包名。
+
+### 测试与验证
+
+- 新增/重写测试：`tests/updates.test.mjs` 覆盖官方 `PluginVersionList` 行转换、`describeVersionList`、`summarizeUpdateResult`（applied / restart-required / 失败 / restore / cancelled / 无效结果）与 `official-updates.js` 的 Remote 适配/传输降级；`tests/security.test.mjs` 新增 0.4.0 `getAll()` 工具清单、Agent 作用域合并、旧版回退、移除的 `/update/*` 路由、workspace environments 多目录读取与 fail-closed；`tests/model.test.mjs` 新增惰性 args、`apply_patch` 多文件与 Add File、畸形输入回退。`npm test` 共 **204 项** 全通过；`npm run check` 通过。
+- 在 DSH `0.4.0-rc.2` Web profile（Node 24.24.0，Windows 11）实机用独立浏览器 profile 验证：插件 1.5.0 加载无需版本豁免；`/dsh-inline-diff/api/tools` 返回 77 个工具，含全部 `ssh_*`；历史会话中 `ssh_list` / `ssh_exec` / `ssh_upload` 与 `win_bash` 渲染为插件展开风格 IN/OUT 行，`read` / `todo_write` 保持官方富卡片，Read 行号角标正常；`apply_patch` 13 张卡片渲染为多文件内联差异（`types.h +1`、按文件分组的 `types.h` / `security.cpp`、语言徽章与语法高亮），放大弹窗可用；设置页「展开风格 / DSH 原生」即时切换后卡片与官方行正确互换；设置页「检查更新」成功经官方 `pluginManager.listVersions` 返回并显示「已是最新版本」；「打开官方插件页」可跳转。
+- 在 DSH `0.4.1-alpha.2` Web profile（Windows 11，Node 24.24.0；隔离临时 `DSH_HOME`，profile 仅含官方 bundles + 本插件）复验：Host/Client 加载成功、`/dsh-inline-diff/api/ping` 与 `/tools` 正常、历史会话回放 20 张文件卡片全部 `ok`、10 个 Read 行号角标、展开模式 24 个增强行全部 `ok`（`win_bash` 15、`job_output` 5、`job_list` 1、`list_agents` 1、`team_task_list` 2），`read` / `todo_write` 保持官方富卡片。
+- 桌面端未重启当前的用户桌面进程复测；桌面端与 Web 端共用同一官方 `pluginManager` Remote 与同一份 Host/Client 代码，更新渠道由官方 Desktop shell 包管理器事实驱动。
+
+### 文档
+
+- 中英文 README、npm 包 README、`docs/publish.md` 与发行说明同步 1.5.0：版本号、`engines.dsh`、0.4.0 实测记录、`apply_patch` 支持、官方更新渠道说明与已知限制；移除旧「设置页自带更新与回退 / 手动命令 / 自建 `/update/*`」描述。
 
 ## [1.4.1] - 2026-11-21
 

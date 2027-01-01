@@ -671,15 +671,15 @@ var require_core = __commonJS({
     function remapScopeNames(mode, regexes, { key }) {
       let offset = 0;
       const scopeNames = mode[key];
-      const emit2 = {};
+      const emit3 = {};
       const positions = {};
       for (let i = 1; i <= regexes.length; i++) {
         positions[i + offset] = scopeNames[i];
-        emit2[i + offset] = true;
+        emit3[i + offset] = true;
         offset += countMatchGroups(regexes[i - 1]);
       }
       mode[key] = positions;
-      mode[key]._emit = emit2;
+      mode[key]._emit = emit3;
       mode[key]._multi = true;
     }
     function beginMultiClass(mode) {
@@ -1748,45 +1748,6 @@ async function cachedSnapshot(sessionId, callId) {
   trimCache(snapshotCache, SNAPSHOT_CACHE_LIMIT);
   return snapshot;
 }
-async function fetchUpdateInfo(refresh) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25e3);
-  try {
-    const suffix = refresh === true ? "?refresh=1" : "";
-    const response = await fetch(`${resolveApiPath("update/versions")}${suffix}`, {
-      credentials: "include",
-      signal: controller.signal,
-      headers: { accept: "application/json" }
-    });
-    if (!response.ok) return null;
-    const data = await response.json();
-    return data !== null && typeof data === "object" && data.ok === true ? data : null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-async function performUpdate(version) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 26e4);
-  try {
-    const response = await fetch(resolveApiPath("update/install"), {
-      method: "POST",
-      credentials: "include",
-      signal: controller.signal,
-      headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ version })
-    });
-    if (!response.ok) return null;
-    const data = await response.json();
-    return data !== null && typeof data === "object" ? data : null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 // src/client/enhanced-shell.jsx
 var import_react4 = require("react");
@@ -2526,6 +2487,7 @@ function diffFromMeta(diffs, fileLines) {
     annotateIntraLine(rows);
     const hunk = makeHunk(rows, 1, 1, null);
     hunk.index = i + 1;
+    if (typeof diff2.path === "string" && diff2.path !== "") hunk.path = diff2.path;
     added += hunk.added;
     removed += hunk.removed;
     hunks.push(hunk);
@@ -2569,12 +2531,45 @@ function displayPath(path, cwd, home) {
 }
 
 // src/client/model.js
-var MUTATION_TOOLS = ["edit", "write", "str_replace_editor"];
+var MUTATION_TOOLS = ["edit", "write", "str_replace_editor", "apply_patch"];
 function parseArgs(raw) {
   if (typeof raw !== "string" || raw === "") return null;
   try {
     const parsed = JSON.parse(raw);
     return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function materializeLazyArgs(view) {
+  if (view === null || typeof view !== "object") return null;
+  if (typeof view.keys !== "function" || typeof view.value !== "function") return null;
+  try {
+    const keys = view.keys();
+    if (!Array.isArray(keys)) return null;
+    const out = {};
+    let count = 0;
+    for (const key of keys) {
+      if (typeof key !== "string") continue;
+      let value;
+      try {
+        value = view.value(key);
+      } catch {
+        value = void 0;
+      }
+      if (value === void 0 && typeof view.text === "function") {
+        try {
+          const text = view.text(key);
+          if (typeof text === "string") value = text;
+        } catch {
+        }
+      }
+      if (value === void 0) continue;
+      out[key] = value;
+      count += 1;
+      if (count >= 1e3) break;
+    }
+    return out;
   } catch {
     return null;
   }
@@ -2619,15 +2614,27 @@ function stateKeyOf(status) {
   return null;
 }
 function deriveCall(block) {
-  const settled = block !== null && typeof block === "object" && "kind" in block;
+  const isObject = block !== null && typeof block === "object";
+  const settled = isObject && "kind" in block;
   const call2 = settled ? block.call : block;
-  const phase = settled ? "result" : call2?.phase === "preparing" ? "preparing" : "start";
+  const phase = settled ? "result" : block?.phase === "preparing" ? "preparing" : "start";
+  const name = settled ? typeof block.name === "string" && block.name !== "" ? block.name : typeof call2?.name === "string" ? call2.name : "" : typeof block?.name === "string" ? block.name : "";
+  const lazyArgs = isObject && block.args !== void 0 ? materializeLazyArgs(block.args) : null;
+  const rawFromCall = typeof call2?.argsRaw === "string" ? call2.argsRaw : null;
+  const rawFromBlock = typeof block?.argsRaw === "string" ? block.argsRaw : null;
+  const argsRaw = rawFromCall ?? rawFromBlock;
+  let args = lazyArgs;
+  if (args === null && argsRaw !== null) args = parseArgs(argsRaw);
+  if (args !== null && argsRaw !== null) {
+    const parsed = parseArgs(argsRaw);
+    if (parsed !== null) args = { ...parsed, ...args };
+  }
   return {
     settled,
     phase,
-    name: typeof call2?.name === "string" ? call2.name : "",
-    argsRaw: typeof call2?.argsRaw === "string" ? call2.argsRaw : null,
-    args: parseArgs(call2?.argsRaw),
+    name,
+    argsRaw: argsRaw ?? (args !== null && Object.keys(args).length > 0 ? safeStringify(args) : null),
+    args,
     meta: settled ? block.meta : void 0,
     callId: settled ? block.callId : call2?.callId,
     parentCallId: settled ? block.parentCallId : call2?.parentCallId,
@@ -2636,6 +2643,13 @@ function deriveCall(block) {
     content: settled && Array.isArray(block.content) ? block.content : [],
     raw: block
   };
+}
+function safeStringify(value) {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return null;
+  }
 }
 function resolveToolName(call2, fallback) {
   if (call2.name !== "") return call2.name;
@@ -2657,7 +2671,73 @@ function errorMessage(call2) {
 function titleKeyOf(toolName) {
   if (toolName === "write") return "title.write";
   if (toolName === "str_replace_editor") return "title.strReplace";
+  if (toolName === "apply_patch") return "title.applyPatch";
   return "title.edit";
+}
+function parseApplyPatchOps(patchText) {
+  if (typeof patchText !== "string" || patchText === "") return [];
+  const ops = [];
+  const lines = patchText.split(/\r?\n/);
+  for (const line of lines) {
+    const file = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(line);
+    if (file !== null) {
+      const path = file[2].trim();
+      if (path !== "") ops.push({ kind: file[1].toLowerCase(), path });
+      continue;
+    }
+    const move = /^\*\*\* Move to: (.+)$/.exec(line);
+    if (move !== null && ops.length > 0 && move[1].trim() !== "") ops[ops.length - 1].moveTo = move[1].trim();
+  }
+  return ops;
+}
+function applyPatchFileList(args) {
+  const text = stringArg(args, "patch");
+  const paths = [];
+  for (const op of parseApplyPatchOps(text)) {
+    if (!paths.includes(op.path)) paths.push(op.path);
+    if (typeof op.moveTo === "string" && op.moveTo !== "" && !paths.includes(op.moveTo)) paths.push(op.moveTo);
+  }
+  return paths;
+}
+function addedFilesFromPatch(patchText) {
+  if (typeof patchText !== "string" || patchText === "") return [];
+  const files = [];
+  const lines = patchText.split(/\r?\n/);
+  let current = null;
+  const flush = () => {
+    if (current === null) return;
+    files.push({ path: current.path, oldText: null, newText: current.lines.length > 0 ? `${current.lines.join("\n")}
+` : "" });
+    current = null;
+  };
+  for (const line of lines) {
+    const add = /^\*\*\* Add File: (.+)$/.exec(line);
+    if (add !== null) {
+      flush();
+      const path = add[1].trim();
+      current = path !== "" ? { path, lines: [] } : null;
+      continue;
+    }
+    if (line.startsWith("*** ")) {
+      flush();
+      continue;
+    }
+    if (current !== null && line.startsWith("+")) current.lines.push(line.slice(1));
+  }
+  flush();
+  return files;
+}
+function applyPatchDiffs(meta, args) {
+  const recorded = narrowDiffs(meta?.diffs) ?? [];
+  const added = addedFilesFromPatch(stringArg(args, "patch"));
+  const known = new Set(recorded.map((diff2) => diff2.path));
+  const combined = [...recorded];
+  for (const file of added) {
+    if (known.has(file.path)) continue;
+    combined.push(file);
+    known.add(file.path);
+  }
+  return combined.length > 0 ? combined : null;
 }
 function operationKey(operation) {
   if (operation === "create") return "op.create";
@@ -2672,6 +2752,10 @@ function resolveOperation(snapshot, call2, toolName) {
   const metaOperation = call2.meta !== null && typeof call2.meta === "object" ? call2.meta.operation : void 0;
   if (metaOperation === "create") return "create";
   if (metaOperation === "update") return "update";
+  if (toolName === "apply_patch") {
+    const ops = parseApplyPatchOps(stringArg(call2.args, "patch"));
+    if (ops.length > 0 && ops.every((op) => op.kind === "add")) return "create";
+  }
   if (toolName === "str_replace_editor" && stringArg(call2.args, "command") === "create") return "create";
   const diffs = call2.meta !== null && typeof call2.meta === "object" && Array.isArray(call2.meta.diffs) ? call2.meta.diffs : [];
   if (diffs.length > 0 && diffs.every((diff2) => diff2 !== null && typeof diff2 === "object" && diff2.oldText === null)) return "create";
@@ -2695,16 +2779,25 @@ function sameContentAfterEolNormalization(left, right) {
 function buildCardModel({ block, toolName, cwd, home, snapshot, fileText, loading }) {
   const call2 = deriveCall(block);
   const resolvedToolName = resolveToolName(call2, toolName);
-  const argsPath = stringArg(call2.args, "file_path") ?? stringArg(call2.args, "path");
+  const isApplyPatch = resolvedToolName === "apply_patch";
+  const applyAnnotatedDiffs = isApplyPatch ? applyPatchDiffs(call2.meta, call2.args) : null;
+  const patchPaths = isApplyPatch ? [.../* @__PURE__ */ new Set([...applyPatchFileList(call2.args), ...(applyAnnotatedDiffs ?? []).map((diff2) => diff2.path)])] : [];
+  const argsPath = isApplyPatch ? patchPaths[0] ?? "" : stringArg(call2.args, "file_path") ?? stringArg(call2.args, "path");
   const metaPath = call2.meta !== null && typeof call2.meta === "object" && typeof call2.meta.path === "string" ? call2.meta.path : null;
-  const absolutePath = metaPath !== null && metaPath !== "" ? metaPath : joinPath(cwd, argsPath ?? "");
-  const shownPath = displayPath(metaPath !== null && metaPath !== "" ? metaPath : argsPath ?? "", cwd, home);
+  const multiFile = isApplyPatch && patchPaths.length > 1;
+  const singlePath = isApplyPatch ? patchPaths.length === 1 ? patchPaths[0] : "" : metaPath !== null && metaPath !== "" ? metaPath : argsPath ?? "";
+  const absolutePath = multiFile ? "" : isApplyPatch && singlePath !== "" ? joinPath(cwd, singlePath) : metaPath !== null && metaPath !== "" ? metaPath : joinPath(cwd, argsPath ?? "");
+  const shownPath = multiFile ? `${displayPath(patchPaths[0], cwd, home)} +${patchPaths.length - 1}` : displayPath(singlePath, cwd, home);
   const base = {
     toolName: resolvedToolName,
     titleKey: titleKeyOf(resolvedToolName),
     callId: call2.callId,
     filePath: shownPath,
     absolutePath: absolutePath !== "" ? absolutePath : null,
+    // 语言识别用的单文件路径：多文件补丁的 filePath 是 "a +N" 展示串，不能
+    // 拿来猜扩展名；这里保留第一个真实路径（单文件工具即其元数据/参数路径）。
+    languagePath: multiFile ? patchPaths[0] ?? "" : singlePath,
+    multiFile,
     operation: "update",
     status: "running",
     source: null,
@@ -2770,12 +2863,17 @@ function buildCardModel({ block, toolName, cwd, home, snapshot, fileText, loadin
         diff: diffText(before ?? "", after)
       };
     }
-    const diffs = narrowDiffs(call2.meta?.diffs);
+    const diffs = isApplyPatch ? applyAnnotatedDiffs : narrowDiffs(call2.meta?.diffs);
     if (diffs !== null) {
       const lines = typeof fileText === "string" && !exceedsMaterializationBudget([measureTextBudget(fileText)]) ? contentLines(fileText) : null;
       const located = diffFromMeta(diffs, lines);
+      if (multiFile) {
+        for (const hunk of located.hunks) {
+          if (typeof hunk.path === "string" && hunk.path !== "") hunk.displayPath = displayPath(hunk.path, cwd, home);
+        }
+      }
       const hasNumbers = located.hasNumbers === true;
-      const snapshotlessTool = resolvedToolName === "str_replace_editor";
+      const snapshotlessTool = resolvedToolName === "str_replace_editor" || isApplyPatch;
       return {
         ...base,
         status: "ok",
@@ -2829,6 +2927,16 @@ function buildCardModel({ block, toolName, cwd, home, snapshot, fileText, loadin
     }
     if (typeof oldString === "string" && typeof newString === "string") {
       return { ...base, status: "running", operation: "update", source: "preview", diff: fragmentDiff(oldString, newString) };
+    }
+  } else if (resolvedToolName === "apply_patch") {
+    if (applyAnnotatedDiffs !== null) {
+      const preview = diffFromMeta(applyAnnotatedDiffs, null);
+      if (multiFile) {
+        for (const hunk of preview.hunks) {
+          if (typeof hunk.path === "string" && hunk.path !== "") hunk.displayPath = displayPath(hunk.path, cwd, home);
+        }
+      }
+      return { ...base, status: "running", operation: resolveOperation(null, call2, "apply_patch"), source: "preview", diff: preview };
     }
   }
   return { ...base, status: "running" };
@@ -3113,6 +3221,7 @@ var zh = {
   "title.edit": "编辑",
   "title.write": "写入",
   "title.strReplace": "替换编辑",
+  "title.applyPatch": "应用补丁",
   "langUnknown": "未知语言",
   "langPlaintext": "纯文本",
   "langTitle": "语言：{name}",
@@ -3253,22 +3362,30 @@ var zh = {
   "update.installed": "当前",
   "update.deprecated": "已废弃",
   "update.unavailable": "不可安装",
+  "update.incompatible": "与当前 DSH 不兼容",
+  "update.prerelease": "预发布",
   "update.check": "检查更新",
   "update.checking": "正在查询…",
-  "update.versions": "版本列表",
+  "update.versions": "可更新版本",
   "update.selectVersion": "选择版本",
   "update.updateTo": "更新到 v{version}",
-  "update.rollbackTo": "回退到 v{version}",
-  "update.reinstall": "重新安装 v{version}",
-  "update.installing": "正在安装…",
-  "update.restartHint": "安装后需要重启 DSH 才会生效",
-  "update.manualHint": "当前环境需手动安装（见下方命令）",
-  "update.manualCommandHint": "请先完全退出 DSH，然后在命令行执行（profile：{profile}）",
-  "update.idleHint": "点击「检查更新」查看 npm 上的全部版本",
-  "update.installOk": "已安装 v{version}，重启 DSH 后生效",
-  "update.installFailed": "安装失败（{code}）",
-  "update.log": "安装日志",
-  "update.errorNetwork": "无法获取版本信息（网络或 registry 不可用）",
+  "update.installing": "正在更新…",
+  "update.idleHint": "点击「检查更新」，通过官方插件渠道查询新版本",
+  "update.officialHint": "由 DSH 官方插件管理器安装，与「插件」页使用同一更新渠道",
+  "update.upToDate": "已是最新版本（官方渠道未发现可更新的版本）",
+  "update.installApplied": "已通过官方渠道更新到 v{version}，已生效",
+  "update.installRestart": "已通过官方渠道安装 v{version}，重启 DSH 后生效",
+  "update.installFailed": "更新失败（{code}）",
+  "update.restored": "官方已自动回滚到 v{version}",
+  "update.restoreFailed": "自动回滚也失败了，请在官方「插件」页查看详情并重新安装",
+  "update.log": "官方诊断信息",
+  "update.channelUnavailable": "官方插件管理渠道暂不可用（需要 DSH 桌面端或 Web 端的 pluginManager 服务）",
+  "update.notUpdatable": "当前安装不是来自 npm registry 的独立包（本地目录 / link / Git），官方渠道不支持原地更新；请在官方「插件」页按对应方式重新安装，或使用 npm 安装的 registry 版本。",
+  "update.notFound": "npm registry 中找不到这个包的版本信息",
+  "update.checkFailed": "官方渠道未能返回可安装版本，请稍后重试",
+  "update.omitted": "另有 {n} 个更新的版本未在列表中显示",
+  "update.openOfficial": "打开官方插件页",
+  "update.viaOfficial": "通过官方插件渠道",
   "settings.saving": "正在保存…",
   "settings.live": "设置自动生效",
   // ---- 逐表面外观效果（1.4.0）----
@@ -3378,6 +3495,7 @@ var en = {
   "title.edit": "Edit",
   "title.write": "Write",
   "title.strReplace": "Replace",
+  "title.applyPatch": "Apply patch",
   "langUnknown": "Unknown",
   "langPlaintext": "Plain text",
   "langTitle": "Language: {name}",
@@ -3517,22 +3635,30 @@ var en = {
   "update.installed": "Installed",
   "update.deprecated": "Deprecated",
   "update.unavailable": "Unavailable",
+  "update.incompatible": "Incompatible with this DSH",
+  "update.prerelease": "Pre-release",
   "update.check": "Check for updates",
   "update.checking": "Checking…",
-  "update.versions": "Version list",
+  "update.versions": "Available updates",
   "update.selectVersion": "Select a version",
   "update.updateTo": "Update to v{version}",
-  "update.rollbackTo": "Roll back to v{version}",
-  "update.reinstall": "Reinstall v{version}",
-  "update.installing": "Installing…",
-  "update.restartHint": "Restart DSH after installing to take effect",
-  "update.manualHint": "Manual install required here (see command below)",
-  "update.manualCommandHint": "Quit DSH completely, then run in a terminal (profile: {profile})",
-  "update.idleHint": "Click “Check for updates” to list all npm versions",
-  "update.installOk": "Installed v{version}; restart DSH to take effect",
-  "update.installFailed": "Install failed ({code})",
-  "update.log": "Install log",
-  "update.errorNetwork": "Could not load versions (network or registry unavailable)",
+  "update.installing": "Updating…",
+  "update.idleHint": "Click “Check for updates” to query new versions through the official plugin channel",
+  "update.officialHint": "Installed by the official DSH plugin manager, the same channel as the Plugins page",
+  "update.upToDate": "You are on the latest version (the official channel reports no newer version)",
+  "update.installApplied": "Updated to v{version} through the official channel; applied",
+  "update.installRestart": "Installed v{version} through the official channel; restart DSH to take effect",
+  "update.installFailed": "Update failed ({code})",
+  "update.restored": "The official channel restored v{version}",
+  "update.restoreFailed": "Restoring the previous version also failed; open the official Plugins page for details and reinstall",
+  "update.log": "Official diagnostics",
+  "update.channelUnavailable": "The official plugin management channel is unavailable (requires the DSH desktop or Web pluginManager service)",
+  "update.notUpdatable": "This installation is not a standalone npm registry package (local directory / link / Git), so the official channel cannot update it in place. Reinstall it from the official Plugins page or use a registry-installed version.",
+  "update.notFound": "No version information for this package was found on the npm registry",
+  "update.checkFailed": "The official channel returned no installable versions; try again later",
+  "update.omitted": "{n} newer versions are not shown in the list",
+  "update.openOfficial": "Open official plugin page",
+  "update.viaOfficial": "via the official plugin channel",
   "settings.saving": "Saving…",
   "settings.live": "Settings apply automatically",
   // ---- Per-surface appearance effects (1.4.0) ----
@@ -4157,11 +4283,10 @@ var ENHANCED_DETAILS_KEYS = [
   "schedule_edit",
   "schedule_delete",
   "schedule_update",
+  "cordis_inspect",
   "cordis_inspect_list",
   "cordis_inspect_query",
   "cordis_inspect_self",
-  "workflow",
-  "ralph",
   "session_event_read",
   "session_event_search",
   "session_event_trace",
@@ -4169,8 +4294,10 @@ var ENHANCED_DETAILS_KEYS = [
   "session_trace",
   "list_subagent_models",
   "subagent",
+  "subagent_fork",
   "list_agents",
   "send_message",
+  "session_send_message",
   "interrupt_agent",
   "spawn_teammate",
   "wait_agent",
@@ -4180,8 +4307,11 @@ var ENHANCED_DETAILS_KEYS = [
   "terminal_open",
   "terminal_read",
   "terminal_list",
+  "terminal_send",
   "terminal_signal",
   "terminal_close",
+  "user_terminal_list",
+  "user_terminal_read",
   "lsp",
   "team_task_create",
   "team_task_get",
@@ -4203,12 +4333,36 @@ var ENHANCED_GENERIC_KEYS = [
   "browser_network",
   "browser_tabs",
   "browser_close",
+  "stagehand_act",
+  "stagehand_extract",
+  "stagehand_navigate",
+  "stagehand_observe",
+  "stagehand_screenshot",
+  "stagehand_tabs",
   "working_directory",
   "load_workspace_dependencies",
   "plugin_manager",
+  "plugin_market",
   "skill",
   "exit_plan_mode",
-  "subagent_fork",
+  "subagent_oar",
+  "change_host",
+  "list_host",
+  "list_session",
+  "list_workspace",
+  "enter_worktree",
+  "exit_worktree",
+  "list_mcp_resources",
+  "list_mcp_resource_templates",
+  "read_mcp_resource",
+  "im_history",
+  "im_members",
+  "im_read",
+  "im_read_file",
+  "im_read_image",
+  "im_reply",
+  "im_send",
+  "im_send_file",
   "squads_list",
   "squads_read",
   "squads_create",
@@ -22787,7 +22941,7 @@ function SideBySide({ diff: diff2, mode, pathLabel, t, highlighter }) {
     return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(import_react5.Fragment, { children: [
       hunk.gapBefore !== null && hunk.gapBefore !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(GapBand, { gap: hunk.gapBefore, t }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "did-bar", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "did-bar-file", title: pathLabel || void 0, children: pathLabel }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "did-bar-file", title: (hunk.displayPath ?? pathLabel) || void 0, children: hunk.displayPath ?? pathLabel }),
         /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { className: "did-bar-range", children: [
           t("hunk.i", { i: hunk.index, n: diff2.hunks.length }),
           " · ",
@@ -22827,6 +22981,7 @@ function modalPayloadOf(model) {
     titleKey: model.titleKey,
     filePath: model.filePath,
     absolutePath: model.absolutePath,
+    languagePath: model.languagePath,
     operation: model.operation,
     status: model.status,
     source: model.source,
@@ -22842,29 +22997,35 @@ function InlineDiffCard(props) {
   const [snapshot, setSnapshot] = (0, import_react5.useState)(void 0);
   const [fileText, setFileText] = (0, import_react5.useState)(null);
   const [collapsed, setCollapsed] = (0, import_react5.useState)(false);
-  const requested = (0, import_react5.useRef)(false);
+  const metaPathForRead = call2.meta !== null && typeof call2.meta === "object" && typeof call2.meta.path === "string" ? call2.meta.path : "";
+  let readTargetPath = metaPathForRead;
+  if (readTargetPath === "") {
+    const argPath = call2.args !== null && typeof call2.args === "object" ? typeof call2.args.file_path === "string" ? call2.args.file_path : typeof call2.args.path === "string" ? call2.args.path : "" : "";
+    readTargetPath = argPath;
+    if (readTargetPath === "" && call2.name === "apply_patch") {
+      const paths = applyPatchFileList(call2.args);
+      if (paths.length === 1) readTargetPath = paths[0];
+    }
+  }
   (0, import_react5.useEffect)(() => {
-    if (requested.current) return;
     if (!call2.settled || call2.isError) return;
-    requested.current = true;
     let alive = true;
+    setSnapshot(void 0);
+    setFileText(null);
     const run = async () => {
       const captured = await cachedSnapshot(sessionId, call2.callId);
       if (!alive) return;
       setSnapshot(captured ?? null);
-      if (captured === null) {
-        const metaPath = call2.meta !== null && typeof call2.meta === "object" && typeof call2.meta.path === "string" ? call2.meta.path : "";
-        if (metaPath !== "" && typeof cwd === "string" && cwd !== "") {
-          const read = await cachedFileText(cwd, metaPath);
-          if (alive && read !== null && read.kind === "text") setFileText(read.text);
-        }
+      if (captured === null && readTargetPath !== "" && typeof cwd === "string" && cwd !== "") {
+        const read = await cachedFileText(cwd, readTargetPath);
+        if (alive && read !== null && read.kind === "text") setFileText(read.text);
       }
     };
     void run();
     return () => {
       alive = false;
     };
-  }, [call2.settled, call2.isError, call2.callId, call2.meta, cwd, sessionId]);
+  }, [call2.settled, call2.isError, call2.callId, readTargetPath, cwd, sessionId]);
   const model = (0, import_react5.useMemo)(() => buildCardModel({
     block,
     toolName,
@@ -22876,8 +23037,8 @@ function InlineDiffCard(props) {
   }), [block, toolName, cwd, home, snapshot, fileText, call2.settled, call2.isError]);
   const diff2 = model.diff;
   const languageId = (0, import_react5.useMemo)(
-    () => detectLanguage(model.absolutePath ?? model.filePath, model.diff?.afterText ?? model.diff?.beforeText ?? ""),
-    [model.absolutePath, model.filePath, model.diff]
+    () => detectLanguage(model.languagePath || model.absolutePath || model.filePath, model.diff?.afterText ?? model.diff?.beforeText ?? ""),
+    [model.languagePath, model.absolutePath, model.filePath, model.diff]
   );
   const highlighter = (0, import_react5.useMemo)(
     () => tone.syntaxHighlight !== false && languageId !== null && diff2 !== null && diff2 !== void 0 ? getDiffHighlighter(diff2, languageId) : null,
@@ -23007,7 +23168,7 @@ function InlineDiffCard(props) {
             hunk: part.hunk,
             rows: part.rows,
             t,
-            pathLabel: model.filePath,
+            pathLabel: typeof part.hunk.displayPath === "string" && part.hunk.displayPath !== "" ? part.hunk.displayPath : model.filePath,
             highlighter
           },
           part.key
@@ -23030,7 +23191,7 @@ function DiffModal({ t }) {
   const dialogRef = (0, import_react5.useRef)(null);
   const callId = payload2 === null ? null : payload2.callId;
   const languageId = (0, import_react5.useMemo)(
-    () => payload2 === null ? null : detectLanguage(payload2.absolutePath ?? payload2.filePath, payload2.diff?.afterText ?? payload2.diff?.beforeText ?? ""),
+    () => payload2 === null ? null : detectLanguage(payload2.languagePath || payload2.absolutePath || payload2.filePath, payload2.diff?.afterText ?? payload2.diff?.beforeText ?? ""),
     [payload2]
   );
   const highlighter = (0, import_react5.useMemo)(
@@ -25438,6 +25599,13 @@ body[data-dsh-inline-diff-appearance='dark'] [data-shell-tone='light'] .did-zoom
   gap: 12px;
 }
 .did-update-headtext { flex: 1; min-width: 0; }
+.did-update-head-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
 .did-update-title {
   font-size: 13px;
   font-weight: 600;
@@ -25466,6 +25634,7 @@ body[data-dsh-inline-diff-appearance='dark'] [data-shell-tone='light'] .did-zoom
   font-size: 11.5px;
   color: var(--did-fg-tertiary);
 }
+.did-update-idle[data-warn] { color: var(--dsw-alias-state-warn-primary); }
 .did-update-list {
   margin-top: 9px;
   max-height: 210px;
@@ -25878,6 +26047,250 @@ function createDynamicToolViews(options) {
   return { refresh, stepAside, setEnabled, dispose, keys };
 }
 
+// src/client/updates.js
+function parseSemver(text) {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(text ?? "").trim());
+  if (match === null) return null;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    pre: match[4] === void 0 ? [] : match[4].split(".")
+  };
+}
+function compareSemver(left, right) {
+  const a = parseSemver(left);
+  const b = parseSemver(right);
+  if (a === null || b === null) return 0;
+  for (const key of ["major", "minor", "patch"]) {
+    if (a[key] !== b[key]) return a[key] - b[key];
+  }
+  if (a.pre.length === 0 && b.pre.length === 0) return 0;
+  if (a.pre.length === 0) return 1;
+  if (b.pre.length === 0) return -1;
+  const length = Math.max(a.pre.length, b.pre.length);
+  for (let index = 0; index < length; index += 1) {
+    const x = a.pre[index];
+    const y = b.pre[index];
+    if (x === void 0) return -1;
+    if (y === void 0) return 1;
+    const xn = /^\d+$/.test(x) ? Number(x) : null;
+    const yn = /^\d+$/.test(y) ? Number(y) : null;
+    if (xn !== null && yn !== null) {
+      if (xn !== yn) return xn - yn;
+      continue;
+    }
+    if (xn !== null) return -1;
+    if (yn !== null) return 1;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+function buildOfficialVersionRows(list, fallbackInstalled) {
+  const rows = [];
+  if (list === null || typeof list !== "object" || list.status !== "listed") return rows;
+  const installed = typeof list.installed === "string" ? list.installed : typeof fallbackInstalled === "string" ? fallbackInstalled : "";
+  const versions = Array.isArray(list.versions) ? list.versions : [];
+  for (const item of versions) {
+    if (item === null || typeof item !== "object") continue;
+    if (typeof item.version !== "string" || parseSemver(item.version) === null) continue;
+    if (item.version === installed) continue;
+    const tags = Array.isArray(item.tags) ? item.tags.filter((tag) => typeof tag === "string") : [];
+    const incompatible = item.incompatible !== null && typeof item.incompatible === "object" ? item.incompatible : null;
+    const bundle = item.bundle !== false;
+    const installable = bundle && incompatible === null;
+    const reason = installable ? null : incompatible !== null ? "incompatible" : "not-bundle";
+    rows.push({
+      version: item.version,
+      latest: tags.includes("latest"),
+      current: false,
+      publishedAt: typeof item.publishedAt === "string" ? item.publishedAt : null,
+      deprecated: typeof item.deprecated === "string" ? item.deprecated : null,
+      prerelease: item.prerelease === true || (parseSemver(item.version)?.pre.length ?? 0) > 0,
+      tags,
+      bundle,
+      incompatible,
+      enginesDsh: incompatible !== null && typeof incompatible.requirements === "object" && incompatible.requirements !== null ? typeof incompatible.requirements["engines.dsh"] === "string" ? incompatible.requirements["engines.dsh"] : null : null,
+      installable,
+      reason
+    });
+  }
+  rows.sort((a, b) => compareSemver(b.version, a.version));
+  return rows;
+}
+function describeVersionList(list, fallbackInstalled) {
+  if (list === null || typeof list !== "object") return { status: "invalid" };
+  if (list.status === "refused") {
+    return {
+      status: "refused",
+      problem: typeof list.problem === "string" ? list.problem : "unknown",
+      reason: typeof list.reason === "string" ? list.reason : "",
+      attempts: Array.isArray(list.attempts) ? list.attempts.filter((item) => item !== null && typeof item === "object") : []
+    };
+  }
+  if (list.status !== "listed") return { status: "invalid" };
+  const installed = typeof list.installed === "string" ? list.installed : typeof fallbackInstalled === "string" ? fallbackInstalled : "";
+  const rows = buildOfficialVersionRows(list, installed);
+  return {
+    status: "listed",
+    installed,
+    registry: list.registry ?? null,
+    rows,
+    omitted: Number.isInteger(list.omitted) && list.omitted > 0 ? list.omitted : 0,
+    hasUpdate: rows.some((row) => row.installable)
+  };
+}
+function summarizeUpdateResult(result, requestedVersion = "") {
+  const fallbackTo = typeof requestedVersion === "string" ? requestedVersion : "";
+  if (result === null || typeof result !== "object") return { ok: false, code: "invalid-result", to: fallbackTo };
+  const to = typeof result.to === "string" ? result.to : fallbackTo;
+  const from = typeof result.from === "string" ? result.from : "";
+  const step = typeof result.step === "string" ? result.step : "";
+  const change = result.result !== null && typeof result.result === "object" ? result.result : null;
+  const restore = result.restore !== null && typeof result.restore === "object" ? result.restore : null;
+  const restoreSummary = restore === null ? null : {
+    application: typeof restore.application === "string" ? restore.application : "failed",
+    version: typeof restore.version === "string" ? restore.version : from
+  };
+  if (change === null) return { ok: false, code: "invalid-result", from, to, step, restore: restoreSummary };
+  const application = typeof change.application === "string" ? change.application : "failed";
+  const succeeded = step === "install" && application !== "failed" && application !== "cancelled" && change.error === void 0;
+  if (succeeded) {
+    return {
+      ok: true,
+      from,
+      to,
+      installedVersion: typeof change.version === "string" && change.version !== "" ? change.version : to,
+      application,
+      restartRequired: application === "restart-required" || application === "overridden",
+      restartReason: typeof change.restartReason === "string" ? change.restartReason : null
+    };
+  }
+  const error = change.error !== null && typeof change.error === "object" ? change.error : {};
+  return {
+    ok: false,
+    from,
+    to,
+    step,
+    application,
+    code: typeof error.code === "string" ? error.code : application === "cancelled" ? "cancelled" : "update-failed",
+    diagnostic: typeof error.diagnostic === "string" ? error.diagnostic : "",
+    restore: restoreSummary
+  };
+}
+function formatPublishedAt(iso) {
+  if (typeof iso !== "string" || iso === "") return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+// src/client/official-updates.js
+var channel = null;
+var listeners3 = /* @__PURE__ */ new Set();
+function emit2() {
+  for (const listener of [...listeners3]) {
+    try {
+      listener();
+    } catch {
+    }
+  }
+}
+function createOfficialUpdateChannel(table) {
+  if (table === null || typeof table !== "object") return null;
+  if (typeof table.listVersions !== "function" || typeof table.updateBundle !== "function") return null;
+  return {
+    /**
+     * 查询指定包在官方渠道中的可更新版本。
+     * @param {string} packageName
+     * @param {string} [fallbackInstalled]
+     * @returns {Promise<object>} describeVersionList 的结果；传输失败为 refused/transport。
+     */
+    async check(packageName, fallbackInstalled) {
+      if (typeof packageName !== "string" || packageName === "") return { status: "invalid" };
+      try {
+        const answer = await table.listVersions(packageName, {});
+        if (answer !== null && typeof answer === "object" && answer.ok === true) {
+          return describeVersionList(answer.value, fallbackInstalled);
+        }
+        return { status: "refused", problem: "transport", reason: "", attempts: [] };
+      } catch (error) {
+        return { status: "refused", problem: "transport", reason: String(error?.message ?? ""), attempts: [] };
+      }
+    },
+    /**
+     * 通过官方 updateBundle 更新到指定版本（官方只接受比已装版本新的版本）。
+     * @param {string} packageName
+     * @param {string} version
+     * @param {{registry?: any}} [options]
+     * @returns {Promise<object>} summarizeUpdateResult 的结果。
+     */
+    async update(packageName, version, options = {}) {
+      if (typeof packageName !== "string" || packageName === "" || typeof version !== "string" || version === "") {
+        return { ok: false, code: "invalid-request", to: typeof version === "string" ? version : "" };
+      }
+      try {
+        const request = {};
+        if (options !== null && typeof options === "object" && options.registry !== void 0 && options.registry !== null) {
+          request.registry = options.registry;
+        }
+        const answer = await table.updateBundle(packageName, version, request);
+        if (answer !== null && typeof answer === "object" && answer.ok === true) {
+          return summarizeUpdateResult(answer.value, version);
+        }
+        return {
+          ok: false,
+          code: "transport",
+          to: version,
+          diagnostic: answer !== null && typeof answer === "object" && answer.error !== null && typeof answer.error === "object" && typeof answer.error.message === "string" ? answer.error.message : ""
+        };
+      } catch (error) {
+        return { ok: false, code: "transport", to: version, diagnostic: String(error?.message ?? "") };
+      }
+    }
+  };
+}
+function installOfficialUpdateChannel(table) {
+  const next = createOfficialUpdateChannel(table);
+  if (next === null) return () => {
+  };
+  channel = next;
+  emit2();
+  return () => {
+    if (channel !== next) return;
+    channel = null;
+    emit2();
+  };
+}
+function getOfficialUpdateChannel() {
+  return channel;
+}
+function subscribeOfficialUpdateChannel(listener) {
+  if (typeof listener !== "function") return () => {
+  };
+  listeners3.add(listener);
+  return () => {
+    listeners3.delete(listener);
+  };
+}
+var navigatorFace = null;
+function installOfficialPluginNavigation(face) {
+  if (face === null || typeof face !== "object" || typeof face.openBundle !== "function") return () => {
+  };
+  navigatorFace = face;
+  emit2();
+  return () => {
+    if (navigatorFace !== face) return;
+    navigatorFace = null;
+    emit2();
+  };
+}
+function getOfficialPluginNavigation() {
+  return navigatorFace && typeof navigatorFace.openBundle === "function" ? navigatorFace : null;
+}
+
 // src/client/read-range.js
 function compressLineRanges(numbers) {
   const ranges = [];
@@ -26069,7 +26482,8 @@ function startReadRangeChips(t) {
 }
 
 // src/client/project.js
-var VERSION = "1.4.1";
+var PACKAGE_NAME = "@him666233/dsh-inline-diff";
+var VERSION = "1.5.0";
 var AUTHOR = "Him666233";
 var AUTHOR_URL = "https://github.com/Him666233";
 var REPO_URL = "https://github.com/Him666233/dsh-inline-diff";
@@ -26077,85 +26491,6 @@ var REPO_URL = "https://github.com/Him666233/dsh-inline-diff";
 // src/client/settings-ui.jsx
 var import_react6 = require("react");
 var import_react_dom2 = require("react-dom");
-
-// src/client/updates.js
-function parseSemver(text) {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(text ?? "").trim());
-  if (match === null) return null;
-  return {
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3]),
-    pre: match[4] === void 0 ? [] : match[4].split(".")
-  };
-}
-function compareSemver(left, right) {
-  const a = parseSemver(left);
-  const b = parseSemver(right);
-  if (a === null || b === null) return 0;
-  for (const key of ["major", "minor", "patch"]) {
-    if (a[key] !== b[key]) return a[key] - b[key];
-  }
-  if (a.pre.length === 0 && b.pre.length === 0) return 0;
-  if (a.pre.length === 0) return 1;
-  if (b.pre.length === 0) return -1;
-  const length = Math.max(a.pre.length, b.pre.length);
-  for (let index = 0; index < length; index += 1) {
-    const x = a.pre[index];
-    const y = b.pre[index];
-    if (x === void 0) return -1;
-    if (y === void 0) return 1;
-    const xn = /^\d+$/.test(x) ? Number(x) : null;
-    const yn = /^\d+$/.test(y) ? Number(y) : null;
-    if (xn !== null && yn !== null) {
-      if (xn !== yn) return xn - yn;
-      continue;
-    }
-    if (xn !== null) return -1;
-    if (yn !== null) return 1;
-    if (x !== y) return x < y ? -1 : 1;
-  }
-  return 0;
-}
-function buildVersionRows(payload2, currentVersion) {
-  const rows = [];
-  const versions = Array.isArray(payload2?.versions) ? payload2.versions : [];
-  const latest = typeof payload2?.latest === "string" ? payload2.latest : null;
-  for (const item of versions) {
-    if (item === null || typeof item !== "object") continue;
-    if (typeof item.version !== "string" || parseSemver(item.version) === null) continue;
-    const installable = item.installable !== false;
-    const reason = installable ? null : item.bundleMissing === true ? "bundle-missing" : "unavailable";
-    rows.push({
-      version: item.version,
-      latest: item.version === latest || item.latest === true,
-      current: currentVersion !== null && currentVersion !== void 0 && item.version === currentVersion,
-      publishedAt: typeof item.publishedAt === "string" ? item.publishedAt : null,
-      deprecated: typeof item.deprecated === "string" || item.deprecated === true,
-      enginesDsh: typeof item.enginesDsh === "string" ? item.enginesDsh : null,
-      installable,
-      reason
-    });
-  }
-  rows.sort((a, b) => compareSemver(b.version, a.version));
-  return rows;
-}
-function installActionFor(currentVersion, targetVersion) {
-  if (parseSemver(currentVersion) === null || parseSemver(targetVersion) === null) return null;
-  const order = compareSemver(targetVersion, currentVersion);
-  if (order === 0) return "reinstall";
-  return order > 0 ? "update" : "rollback";
-}
-function formatPublishedAt(iso) {
-  if (typeof iso !== "string" || iso === "") return "";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${date.getFullYear()}-${month}-${day}`;
-}
-
-// src/client/settings-ui.jsx
 var import_jsx_runtime4 = require("react/jsx-runtime");
 var ORIGINALITY_REPO_URL = "https://github.com/JanEickholt/dsh-inline-diff";
 var modalOpen = false;
@@ -26751,128 +27086,144 @@ function ReadRootsSection({ t }) {
   ] });
 }
 function UpdateSection({ t }) {
-  const [info, setInfo] = (0, import_react6.useState)(null);
+  const channel2 = (0, import_react6.useSyncExternalStore)(subscribeOfficialUpdateChannel, getOfficialUpdateChannel, getOfficialUpdateChannel);
+  const [report, setReport] = (0, import_react6.useState)(null);
   const [loading, setLoading] = (0, import_react6.useState)(false);
-  const [installing, setInstalling] = (0, import_react6.useState)(false);
-  const [error, setError] = (0, import_react6.useState)("");
+  const [updating, setUpdating] = (0, import_react6.useState)(null);
   const [selected, setSelected] = (0, import_react6.useState)(null);
+  const [error, setError] = (0, import_react6.useState)("");
   const [result, setResult] = (0, import_react6.useState)(null);
-  const currentVersion = info?.current ?? VERSION;
-  const rows = (0, import_react6.useMemo)(() => info === null ? [] : buildVersionRows(info, currentVersion), [info, currentVersion]);
+  const listed = report !== null && report.status === "listed";
+  const currentVersion = listed && report.installed !== "" ? report.installed : VERSION;
+  const rows = listed ? report.rows : [];
   const selectedRow = rows.find((row) => row.version === selected) ?? null;
-  const action = selectedRow === null ? null : installActionFor(currentVersion, selectedRow.version);
-  const manualMode = info?.installer?.mode === "manual";
+  const navigation = getOfficialPluginNavigation();
+  (0, import_react6.useEffect)(() => {
+    if (!listed) {
+      setSelected(null);
+      return;
+    }
+    setSelected((previous) => previous !== null && report.rows.some((row) => row.version === previous && row.installable) ? previous : report.rows.find((row) => row.installable)?.version ?? null);
+  }, [report, listed]);
   const resetFeedback = () => {
     setError("");
     setResult(null);
   };
-  const load2 = async (refresh) => {
-    if (loading === true || installing === true) return;
+  const load2 = async () => {
+    if (loading === true || updating !== null) return;
     resetFeedback();
-    setLoading(true);
-    const data = await fetchUpdateInfo(refresh);
-    setLoading(false);
-    if (data === null) {
-      setError(t("update.errorNetwork"));
+    if (channel2 === null) {
+      setError(t("update.channelUnavailable"));
       return;
     }
-    setInfo(data);
-    const preferred = data.versions?.find((item) => item.version === data.latest && item.installable !== false) ?? data.versions?.find((item) => item.installable !== false);
-    setSelected(preferred?.version ?? null);
+    setLoading(true);
+    const next = await channel2.check(PACKAGE_NAME, currentVersion);
+    setLoading(false);
+    setReport(next);
+    if (next.status === "refused" && next.problem === "transport") setError(t("update.channelUnavailable"));
   };
   const install = async () => {
-    if (selectedRow === null || selectedRow.installable !== true || installing === true) return;
+    if (channel2 === null || selectedRow === null || selectedRow.installable !== true || updating !== null) return;
     resetFeedback();
-    setInstalling(true);
-    const response = await performUpdate(selectedRow.version);
-    setInstalling(false);
-    if (response === null) {
-      setError(t("update.errorNetwork"));
-      return;
-    }
+    setUpdating(selectedRow.version);
+    const response = await channel2.update(PACKAGE_NAME, selectedRow.version, { registry: listed ? report.registry : void 0 });
+    setUpdating(null);
     setResult(response);
-    if (response.ok === true) setInfo((prev) => prev === null ? prev : { ...prev, current: response.installedVersion ?? prev.current });
+    if (response.ok === true) {
+      const next = await channel2.check(PACKAGE_NAME, response.installedVersion ?? currentVersion);
+      if (next.status === "listed") setReport(next);
+    }
   };
-  const actionLabel = action === "update" ? t("update.updateTo", { version: selectedRow?.version ?? "" }) : action === "rollback" ? t("update.rollbackTo", { version: selectedRow?.version ?? "" }) : action === "reinstall" ? t("update.reinstall", { version: selectedRow?.version ?? "" }) : t("update.selectVersion");
+  const openOfficial = () => {
+    if (navigation === null) return;
+    try {
+      navigation.openBundle(PACKAGE_NAME);
+    } catch {
+    }
+  };
+  const actionLabel = selectedRow === null ? t("update.selectVersion") : t("update.updateTo", { version: selectedRow.version });
   return /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "did-update", children: [
     /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "did-update-head", children: [
       /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "did-update-headtext", children: [
         /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "did-update-title", children: t("update.title") }),
         /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "did-update-sub", children: [
           t("update.current", { version: currentVersion }),
-          typeof info?.latest === "string" ? ` · ${t("update.latest")} v${info.latest}` : "",
-          typeof info?.dshVersion === "string" ? ` · DSH ${info.dshVersion}` : ""
+          listed && typeof report.registry === "string" && report.registry !== "" ? ` · ${t("update.viaOfficial")}` : ""
         ] })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
-        "button",
-        {
-          type: "button",
-          className: "did-update-check",
-          disabled: loading || installing,
-          onClick: () => load2(true),
-          children: loading ? t("update.checking") : t("update.check")
-        }
-      )
-    ] }),
-    error !== "" ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "did-settings-error", children: error }) : null,
-    info === null ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "did-update-idle", children: t("update.idleHint") }) : /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(import_react6.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "did-update-list", role: "listbox", "aria-label": t("update.versions"), children: rows.slice(0, 15).map((row) => /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
-        "button",
-        {
-          type: "button",
-          role: "option",
-          "aria-selected": selected === row.version,
-          className: "did-update-row",
-          "data-selected": selected === row.version ? "" : void 0,
-          "data-latest": row.latest ? "" : void 0,
-          "data-current": row.current ? "" : void 0,
-          "data-unavailable": row.installable ? void 0 : "",
-          disabled: !row.installable,
-          onClick: () => {
-            resetFeedback();
-            setSelected(row.version);
-          },
-          children: [
-            /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { className: "did-update-ver", children: [
-              "v",
-              row.version
-            ] }),
-            row.latest ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "did-update-badge", children: t("update.latest") }) : null,
-            row.current ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "did-update-badge", children: t("update.installed") }) : null,
-            row.deprecated ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "did-update-badge", "data-warn": "", children: t("update.deprecated") }) : null,
-            row.installable ? null : /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "did-update-badge", "data-warn": "", children: t("update.unavailable") }),
-            /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "did-update-date", children: formatPublishedAt(row.publishedAt) })
-          ]
-        },
-        row.version
-      )) }),
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "did-update-actions", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "did-update-hint", children: manualMode ? t("update.manualHint") : t("update.restartHint") }),
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "did-update-head-actions", children: [
+        navigation !== null ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("button", { type: "button", className: "did-update-check", onClick: openOfficial, children: t("update.openOfficial") }) : null,
         /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
           "button",
           {
             type: "button",
-            className: "did-update-install",
-            disabled: selectedRow === null || selectedRow.installable !== true || installing || manualMode,
-            onClick: install,
-            children: installing ? t("update.installing") : actionLabel
+            className: "did-update-check",
+            disabled: loading || updating !== null || channel2 === null,
+            onClick: load2,
+            children: loading ? t("update.checking") : t("update.check")
           }
         )
+      ] })
+    ] }),
+    error !== "" ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "did-settings-error", children: error }) : null,
+    report === null ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "did-update-idle", children: channel2 === null ? t("update.channelUnavailable") : t("update.idleHint") }) : report.status === "refused" ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "did-update-idle", "data-warn": "", children: report.problem === "not-updatable" ? t("update.notUpdatable") : report.problem === "not-found" ? t("update.notFound") : report.problem === "transport" || report.problem === "network" ? t("update.channelUnavailable") : t("update.checkFailed") }) : report.status === "listed" ? /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(import_react6.Fragment, { children: [
+      rows.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "did-update-result", "data-ok": "", children: t("update.upToDate") }) : /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(import_react6.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "did-update-list", role: "listbox", "aria-label": t("update.versions"), children: rows.slice(0, 15).map((row) => /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
+          "button",
+          {
+            type: "button",
+            role: "option",
+            "aria-selected": selected === row.version,
+            className: "did-update-row",
+            "data-selected": selected === row.version ? "" : void 0,
+            "data-latest": row.latest ? "" : void 0,
+            "data-current": row.current ? "" : void 0,
+            "data-unavailable": row.installable ? void 0 : "",
+            disabled: !row.installable,
+            title: row.incompatible !== null ? JSON.stringify(row.incompatible.requirements ?? {}) : void 0,
+            onClick: () => {
+              resetFeedback();
+              setSelected(row.version);
+            },
+            children: [
+              /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { className: "did-update-ver", children: [
+                "v",
+                row.version
+              ] }),
+              row.latest ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "did-update-badge", children: t("update.latest") }) : null,
+              row.current ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "did-update-badge", children: t("update.installed") }) : null,
+              row.prerelease ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "did-update-badge", children: t("update.prerelease") }) : null,
+              row.deprecated !== null ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "did-update-badge", "data-warn": "", children: t("update.deprecated") }) : null,
+              row.installable ? null : /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "did-update-badge", "data-warn": "", children: row.reason === "incompatible" ? t("update.incompatible") : t("update.unavailable") }),
+              /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "did-update-date", children: formatPublishedAt(row.publishedAt) })
+            ]
+          },
+          row.version
+        )) }),
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "did-update-actions", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "did-update-hint", children: t("update.officialHint") }),
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+            "button",
+            {
+              type: "button",
+              className: "did-update-install",
+              disabled: selectedRow === null || selectedRow.installable !== true || updating !== null || loading,
+              onClick: install,
+              children: updating !== null ? t("update.installing") : actionLabel
+            }
+          )
+        ] }),
+        report.omitted > 0 ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "did-update-idle", children: t("update.omitted", { n: report.omitted }) }) : null
       ] }),
-      manualMode && typeof info?.installer?.command === "string" ? /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "did-update-manual", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "did-update-manual-hint", children: t("update.manualCommandHint", { profile: info?.profile?.name ?? "desktop" }) }),
-        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("code", { className: "did-update-command", children: info.installer.command.replace("@<version>", `@${selectedRow?.version ?? "<version>"}`) })
-      ] }) : null,
-      result !== null ? result.ok ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "did-update-result", "data-ok": "", children: t("update.installOk", { version: result.installedVersion ?? selectedRow?.version ?? "" }) }) : /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "did-settings-error", children: [
+      result !== null ? result.ok === true ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "did-update-result", "data-ok": "", "data-restart": result.restartRequired ? "" : void 0, children: result.restartRequired ? t("update.installRestart", { version: result.installedVersion ?? selectedRow?.version ?? "" }) : t("update.installApplied", { version: result.installedVersion ?? selectedRow?.version ?? "" }) }) : /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "did-settings-error", children: [
         t("update.installFailed", { code: result.code ?? "unknown" }),
-        typeof result.command === "string" ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "did-update-manual-hint", children: result.command }) : null
-      ] }) : null,
-      typeof result?.logTail === "string" && result.logTail !== "" ? /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("details", { className: "did-update-log", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("summary", { children: t("update.log") }),
-        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("pre", { children: result.logTail })
+        result.restore !== null && result.restore !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "did-update-manual-hint", children: result.restore.application !== "failed" && result.restore.application !== "cancelled" ? t("update.restored", { version: result.restore.version ?? "" }) : t("update.restoreFailed") }) : null,
+        typeof result.diagnostic === "string" && result.diagnostic !== "" ? /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("details", { className: "did-update-log", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("summary", { children: t("update.log") }),
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("pre", { children: result.diagnostic })
+        ] }) : null
       ] }) : null
-    ] })
+    ] }) : /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "did-update-idle", "data-warn": "", children: t("update.checkFailed") })
   ] });
 }
 function SettingsModal({ t }) {
@@ -26960,6 +27311,12 @@ function apply(ctx) {
   console.info(`[dsh-inline-diff] client ${VERSION} · enhanced presentation`);
   ctx.effect(() => startReadRangeChips(pluginTranslate), "dsh-inline-diff: read range chips");
   initSettings(ctx.configForms);
+  ctx.inject(["remote", "remote:pluginManager"], (scope) => {
+    scope.effect(() => installOfficialUpdateChannel(scope.remote.pluginManager), "dsh-inline-diff: official update channel");
+  });
+  ctx.inject(["pluginNavigation"], (scope) => {
+    scope.effect(() => installOfficialPluginNavigation(scope.pluginNavigation), "dsh-inline-diff: official plugin navigation");
+  });
   ctx.effect(() => {
     const stopAppearance = startAppearanceTracking();
     return () => {

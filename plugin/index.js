@@ -15,10 +15,13 @@
  *
  *        POST /dsh-inline-diff/api/snapshot  { sessionId, callId }
  *        POST /dsh-inline-diff/api/read      { cwd, path }
- *        GET  /dsh-inline-diff/api/update/versions  版本列表/当前版本/安装方式
- *        POST /dsh-inline-diff/api/update/install   { version } 安装/回退
  *        GET  /dsh-inline-diff/api/tools            当前可见工具名（第三方工具兼容）
  *        GET  /dsh-inline-diff/api/ping
+ *        GET/POST /dsh-inline-diff/api/read-roots   额外可读目录清单
+ *
+ *      插件更新不再由本插件自建 registry / CLI 通道：设置页直接调用 DSH 官方
+ *      `pluginManager` 的 `listVersions` / `updateBundle`（桌面端与 Web 端同一
+ *      官方渠道），因此 Host 半侧不暴露任何更新安装路由。
  *
  *      读取路由永远不离开会话工作区（请求路径与解析后路径都做 realpath 包含
  *      校验），且只返回上限内的展示文本。它只服务两个展示用途：历史回放中
@@ -51,12 +54,9 @@
  *   - 捕获失败（结果畸形、事件被冻结、内存预算淘汰）→ 完全吞掉，绝不影响 Tool
  *     调用本身；快照缺失时历史回放会自动回退到文件读取/差异块。
  */
-import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 /** webServer 服务承载本插件的前缀路由（通过 inject 注入）。 */
 export const inject = ['webServer']
@@ -453,8 +453,10 @@ async function requestedPathInExtraRoots(cwd, requestedPath, roots) {
 }
 
 /**
- * 展示读取的根目录是否可信：必须等于某个已注册 workspace 的规范路径，或位于
- * 它之下（会话 cwd 通常就是 workspace 根）。
+ * 展示读取的根目录是否可信：必须等于某个已注册 workspace 的目录（或位于
+ * 其子目录下）。DSH 0.4.0 起 Workspace 不再带 `path`：每个 workspace 通过
+ * `defaultEnvironmentId` 指向一个 environment，environment.resources 列出它
+ * 的全部目录（第一个是主目录）。旧版 `workspace.path` 仍作为降级回退读取。
  *
  * `/read` 的 `cwd` 来自浏览器请求；如果只按“调用方给的根”做 realpath 围栏，
  * 任何同源脚本都能把根设成 `/` 或盘符根读取宿主可读的任意小文件（浏览器信任
@@ -492,9 +494,38 @@ async function readRootAllowed(ctx, cwd) {
   }
   if (!Array.isArray(workspaces)) return false
   for (const workspace of workspaces) {
-    const root = workspace !== null && typeof workspace === 'object' ? workspace.path : undefined
-    if (typeof root !== 'string' || root === '') continue
-    if (isSameOrInside(root, canonical)) return true
+    if (workspace === null || typeof workspace !== 'object') continue
+    // 旧版（<= 0.3.x）：Workspace.path 直接给出目录。
+    if (typeof workspace.path === 'string' && workspace.path !== '') {
+      if (isSameOrInside(workspace.path, canonical)) return true
+    }
+    // 0.4.0+：目录挂在 default environment 的 resources 上（可能有多个）。
+    const envId = workspace.defaultEnvironmentId
+    if (typeof envId !== 'string' || envId === '') continue
+    const environments = registry.environments
+    if (environments === null || typeof environments !== 'object') continue
+    let directoryFound = false
+    try {
+      const environment = typeof environments.get === 'function' ? environments.get(envId) : undefined
+      const resources = environment !== null && typeof environment === 'object' && Array.isArray(environment.resources)
+        ? environment.resources
+        : []
+      for (const resource of resources) {
+        const root = resource !== null && typeof resource === 'object' && typeof resource.path === 'string' ? resource.path : ''
+        if (root === '') continue
+        directoryFound = true
+        if (isSameOrInside(root, canonical)) return true
+      }
+    } catch {
+      // 单个 workspace 的环境读取失败：继续检查其它 workspace。
+    }
+    if (directoryFound) continue
+    try {
+      const main = typeof environments.mainDirectory === 'function' ? environments.mainDirectory(envId) : undefined
+      if (typeof main === 'string' && main !== '' && isSameOrInside(main, canonical)) return true
+    } catch {
+      // 环境记录损坏：跳过该 workspace。
+    }
   }
   return false
 }
@@ -908,379 +939,6 @@ function captureSnapshot(exec, result) {
 }
 
 // ---------------------------------------------------------------------------
-// 版本与更新（设置页自带的检查更新 / 更新 / 回退）
-// ---------------------------------------------------------------------------
-
-/** npm 包名兜底值：正常情况下从本目录的 package.json 读取，改名后无需改 Host 代码。 */
-const UPDATE_PACKAGE_FALLBACK = '@him666233/dsh-inline-diff'
-const UPDATE_FETCH_TIMEOUT_MS = 12_000
-const UPDATE_CACHE_TTL_MS = 60_000
-const UPDATE_INSTALL_TIMEOUT_MS = 240_000
-const UPDATE_LOG_CAP = 16 * 1024
-const UPDATE_ERROR_TAIL_CAP = 4_000
-/** registry packument 响应上限：正常只有 ~10KB，2MB 足以覆盖且防止恶意超大响应撑内存。 */
-const REGISTRY_MAX_CHARS = 2 * 1024 * 1024
-/** 版本列表最多保留多少条（防止异常 packument 生成超大数组）。 */
-const REGISTRY_MAX_VERSIONS = 200
-/** profile 名白名单：只允许常见字符，防止被当成 CLI 选项或路径片段。 */
-const PROFILE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
-
-/** registry 列表缓存（Host 进程级）。 */
-let updateCache = { at: 0, data: null }
-/** 同一进程内只允许一个安装任务（CLI 自身还有跨进程文件锁）。 */
-let updateBusy = false
-
-/** 本插件 Host 半区所在目录（读自己的 package.json 取当前版本）。 */
-function selfDir() {
-  return dirname(fileURLToPath(import.meta.url))
-}
-
-/** 安全读 JSON；缺失/损坏返回 null。 */
-async function readJsonSafe(file) {
-  try {
-    return JSON.parse(await readFile(file, 'utf8'))
-  } catch {
-    return null
-  }
-}
-
-/** 当前已加载的插件版本（来自安装目录的 package.json）。 */
-async function currentPluginVersion() {
-  const manifest = await readJsonSafe(join(selfDir(), 'package.json'))
-  return typeof manifest?.version === 'string' ? manifest.version : null
-}
-
-/** 进程级包名缓存；package.json 不可读时回退到发布包名。 */
-let packageNameCache = null
-
-/**
- * 本插件自己的 npm 包名（唯一事实来源：本目录的 package.json）。
- *
- * `scripts/set-package-name.mjs` 会同步清单 / patch / client.js / README，但
- * 不会改 Host 代码；如果这里写死旧包名，改名后「检查更新 / 安装」会去查旧包。
- * 读不到清单时回退到发布包名，功能不中断。
- *
- * @returns {string}
- */
-function updatePackageName() {
-  if (packageNameCache !== null) return packageNameCache
-  try {
-    const manifest = JSON.parse(readFileSync(join(selfDir(), 'package.json'), 'utf8'))
-    if (typeof manifest?.name === 'string' && /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(manifest.name)) {
-      packageNameCache = manifest.name
-      return packageNameCache
-    }
-  } catch {
-    // 包清单缺失/损坏：回退兜底值，更新面板仍可显示（安装会失败并回滚）。
-  }
-  packageNameCache = UPDATE_PACKAGE_FALLBACK
-  return packageNameCache
-}
-
-/** npm registry 的 packument 地址（作用域斜杠编码为 %2F，@ 保留字面量）。 */
-function registryUrlOf(packageName) {
-  return `https://registry.npmjs.org/${packageName.startsWith('@') ? packageName.replace('/', '%2F') : packageName}`
-}
-
-/**
- * 当前 profile 的上下文。优先用 DSH 文档化的 profileContext 服务；取不到时
- * 回退解析 `--profile <name>` / DSH_PROFILE 环境变量（Web CLI 启动场景）。
- */
-function profileContextOf(ctx) {
-  try {
-    const pc = typeof ctx?.get === 'function' ? ctx.get('profileContext') : undefined
-    if (pc !== null && typeof pc === 'object' && typeof pc.name === 'string' && PROFILE_NAME_PATTERN.test(pc.name)) return pc
-  } catch {
-    // 服务不可用：继续回退。
-  }
-  const argv = Array.isArray(process.argv) ? process.argv : []
-  let name = typeof process.env.DSH_PROFILE === 'string' ? process.env.DSH_PROFILE : null
-  for (let index = 0; index < argv.length - 1; index += 1) {
-    if (argv[index] === '--profile' && typeof argv[index + 1] === 'string') name = argv[index + 1]
-  }
-  if (name === null || name === '' || !PROFILE_NAME_PATTERN.test(name)) return null
-  const home = typeof process.env.DSH_HOME === 'string' && process.env.DSH_HOME !== ''
-    ? process.env.DSH_HOME
-    : join(homedir(), '.dsh')
-  return { name, dir: join(home, 'profiles', name) }
-}
-
-/** 是否运行在桌面 Electron 宿主里（桌面端 v1 只读展示 + 手动命令）。 */
-function isDesktopHost() {
-  if (process.versions?.electron !== undefined) return true
-  // 只匹配独立路径段，避免工作区里恰好含 dsh-desktop-host 字样的路径误命中。
-  return Array.isArray(process.argv)
-    && process.argv.some(value => /(^|[\\/])dsh-desktop-host([\\/]|$)/.test(String(value)))
-}
-
-/** semver 解析；非 semver 返回 null。 */
-function parseSemver(text) {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(text).trim())
-  if (match === null) return null
-  return {
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3]),
-    pre: match[4] === undefined ? [] : match[4].split('.'),
-  }
-}
-
-/** semver 比较：a<b 返回负数，a==b 返回 0，a>b 返回正数（含 prerelease 规则）。 */
-function compareSemver(left, right) {
-  const a = parseSemver(left)
-  const b = parseSemver(right)
-  if (a === null || b === null) return 0
-  for (const key of ['major', 'minor', 'patch']) {
-    if (a[key] !== b[key]) return a[key] - b[key]
-  }
-  if (a.pre.length === 0 && b.pre.length === 0) return 0
-  if (a.pre.length === 0) return 1
-  if (b.pre.length === 0) return -1
-  const length = Math.max(a.pre.length, b.pre.length)
-  for (let index = 0; index < length; index += 1) {
-    const x = a.pre[index]
-    const y = b.pre[index]
-    if (x === undefined) return -1
-    if (y === undefined) return 1
-    const xn = /^\d+$/.test(x) ? Number(x) : null
-    const yn = /^\d+$/.test(y) ? Number(y) : null
-    if (xn !== null && yn !== null) {
-      if (xn !== yn) return xn - yn
-      continue
-    }
-    if (xn !== null) return -1
-    if (yn !== null) return 1
-    if (x !== y) return x < y ? -1 : 1
-  }
-  return 0
-}
-
-/** 把 registry packument 收窄成设置页可用的版本列表。 */
-function normalizeRegistry(document) {
-  const latest = typeof document?.['dist-tags']?.latest === 'string' ? document['dist-tags'].latest : null
-  const time = document?.time !== null && typeof document?.time === 'object' ? document.time : {}
-  const versions = []
-  for (const [version, meta] of Object.entries(document?.versions ?? {})) {
-    if (parseSemver(version) === null) continue
-    const hasBundle = meta?.dsh !== null && typeof meta?.dsh === 'object' && meta.dsh.bundle !== undefined && meta.dsh.bundle !== null
-    // 占位/坏包（例如 0.0.0-stage）没有 dsh.bundle 且 tarball 元数据损坏，安装会
-    // 在 pnpm 重试数分钟后失败：直接标记为不可安装，避免用户踩坑。
-    const stub = meta?.stub === true || !hasBundle
-    versions.push({
-      version,
-      publishedAt: typeof time[version] === 'string' ? time[version] : null,
-      latest: latest === version,
-      deprecated: typeof meta?.deprecated === 'string' ? meta.deprecated : null,
-      enginesDsh: typeof meta?.engines?.dsh === 'string' ? meta.engines.dsh : null,
-      bundleMissing: !hasBundle,
-      installable: !stub,
-    })
-  }
-  versions.sort((a, b) => compareSemver(b.version, a.version))
-  return { latest, versions: versions.slice(0, REGISTRY_MAX_VERSIONS) }
-}
-
-/** 拉取 npm registry 版本列表（带超时与 60s 缓存）。 */
-async function fetchRegistryVersions(force) {
-  if (force !== true && updateCache.data !== null && Date.now() - updateCache.at < UPDATE_CACHE_TTL_MS) {
-    return updateCache.data
-  }
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), UPDATE_FETCH_TIMEOUT_MS)
-  try {
-    const response = await fetch(registryUrlOf(updatePackageName()), {
-      headers: { accept: 'application/json' },
-      signal: controller.signal,
-    })
-    if (!response.ok) throw new Error(`registry responded ${response.status}`)
-    // 先按 Content-Length 与正文长度双重限制，再 JSON.parse：即使 registry/代理
-    // 返回异常超大响应，也不会在 Host 进程里分配无界内存。
-    const declared = Number(response.headers.get('content-length') ?? '0')
-    if (Number.isFinite(declared) && declared > REGISTRY_MAX_CHARS) throw new Error('registry response too large')
-    const bodyText = await response.text()
-    if (bodyText.length > REGISTRY_MAX_CHARS) throw new Error('registry response too large')
-    let document
-    try {
-      document = JSON.parse(bodyText)
-    } catch {
-      throw new Error('registry response is not valid JSON')
-    }
-    if (document === null || typeof document !== 'object' || Array.isArray(document)) {
-      throw new Error('registry response has unexpected shape')
-    }
-    const data = normalizeRegistry(document)
-    updateCache = { at: Date.now(), data }
-    return data
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-/** 当前 profile 的安装方式：Web 可一键调用官方 CLI；桌面端降级为手动命令。 */
-function installerInfo(pc) {
-  const name = pc?.name ?? 'web'
-  const anchor = typeof pc?.installAnchor === 'string' ? pc.installAnchor : null
-  // installAnchor 必须是当前安装锚点里的 @deepseek-ai/dsh/package.json；否则视为
-  // 不可用（宁可降级为手动命令，也不从任意路径 spawn）。
-  const anchorLooksExpected = anchor !== null
-    && /[\\/]node_modules[\\/]@deepseek-ai[\\/]dsh[\\/]package\.json$/.test(anchor)
-  const cliRoot = anchorLooksExpected ? dirname(anchor) : null
-  const cliBin = cliRoot === null ? null : join(cliRoot, 'lib', 'bin.js')
-  const command = `dsh plugin --profile ${name} add ${updatePackageName()}@<version>`
-  if (isDesktopHost()) {
-    return { mode: 'manual', platform: 'desktop', command, cliBin: null, reason: 'desktop-requires-exit' }
-  }
-  if (cliBin === null || !isAbsolute(cliBin) || !existsSync(cliBin)) {
-    return { mode: 'manual', platform: 'web', command, cliBin: null, reason: 'cli-not-found' }
-  }
-  return { mode: 'cli', platform: 'web', command, cliBin, reason: null }
-}
-
-/** 读取 profile 里已安装的插件版本；读不到返回 null。 */
-async function installedVersionAt(pc) {
-  if (pc === null || typeof pc.dir !== 'string') return null
-  const manifest = await readJsonSafe(join(pc.dir, 'node_modules', updatePackageName(), 'package.json'))
-  return typeof manifest?.version === 'string' ? manifest.version : null
-}
-
-/** 读取 profile 绑定的 DSH 版本（installAnchor 指向 @deepseek-ai/dsh/package.json）。 */
-async function dshVersionAt(pc) {
-  if (pc === null || typeof pc.installAnchor !== 'string') return null
-  const manifest = await readJsonSafe(pc.installAnchor)
-  return typeof manifest?.version === 'string' ? manifest.version : null
-}
-
-/** 在子进程里跑官方 CLI 的 plugin add；返回结构化结果（含日志尾部）。 */
-function runPluginInstall(pc, version, installer) {
-  return new Promise((resolveResult) => {
-    const spec = `${updatePackageName()}@${version}`
-    const command = `dsh plugin --profile ${pc.name} add ${spec}`
-    const args = [installer.cliBin, 'plugin', '--profile', pc.name, 'add', spec]
-    if (typeof installer.cliBin !== 'string' || !isAbsolute(installer.cliBin) || !PROFILE_NAME_PATTERN.test(pc.name)) {
-      resolveResult({ ok: false, code: 'installer-unavailable', command })
-      return
-    }
-    let child
-    try {
-      child = spawn(process.execPath, args, {
-        cwd: typeof pc.dir === 'string' && isAbsolute(pc.dir) ? pc.dir : process.cwd(),
-        windowsHide: true,
-        env: { ...process.env },
-        stdio: ['ignore', 'pipe', 'pipe'],
-        // POSIX：让 CLI 自成一个进程组，超时时可以整组 SIGKILL；否则 pnpm 的
-        // 孙进程会留在机器上（Windows 走 taskkill /T，见下面的超时分支）。
-        detached: process.platform !== 'win32',
-      })
-    } catch (error) {
-      resolveResult({ ok: false, code: 'spawn-failed', command, logTail: String(error?.message ?? '') })
-      return
-    }
-    let stdout = ''
-    let stderr = ''
-    let settled = false
-    const finish = (result) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolveResult({ ...result, command })
-    }
-    child.stdout?.on('data', (chunk) => { stdout = (stdout + String(chunk)).slice(-UPDATE_LOG_CAP) })
-    child.stderr?.on('data', (chunk) => { stderr = (stderr + String(chunk)).slice(-UPDATE_LOG_CAP) })
-    child.on('error', (error) => finish({ ok: false, code: 'spawn-failed', logTail: String(error?.message ?? '') }))
-    child.on('close', (code) => {
-      const logTail = (stderr + stdout).slice(-UPDATE_ERROR_TAIL_CAP)
-      finish({ ok: code === 0, code: code === 0 ? 'ok' : `exit-${code}`, exitCode: code, logTail })
-    })
-    const timer = setTimeout(() => {
-      try {
-        if (process.platform === 'win32') {
-          // npm/pnpm 会拉起子进程树：只 kill 父进程会留下孤儿，因此用 taskkill /T。
-          // spawn 失败时 pid 可能缺失，不能把 "undefined" 传给 taskkill。
-          if (Number.isInteger(child.pid)) spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true }).on('error', () => {})
-        } else {
-          // 子进程在独立进程组里（detached），负 pid 杀整组；失败再退回只杀直接子进程。
-          try {
-            if (Number.isInteger(child.pid)) process.kill(-child.pid, 'SIGKILL')
-            else child.kill('SIGKILL')
-          } catch {
-            child.kill('SIGKILL')
-          }
-        }
-      } catch {
-        // 尽力而为：超时返回状态仍然明确。
-      }
-      finish({ ok: false, code: 'timeout', logTail: (stderr + stdout).slice(-UPDATE_ERROR_TAIL_CAP) })
-    }, UPDATE_INSTALL_TIMEOUT_MS)
-  })
-}
-
-/** GET /update/versions 的响应体。 */
-async function updateVersionsPayload(ctx, force) {
-  const pc = profileContextOf(ctx)
-  const [current, registry, dshVersion] = await Promise.all([
-    currentPluginVersion(),
-    fetchRegistryVersions(force),
-    dshVersionAt(pc),
-  ])
-  const installed = await installedVersionAt(pc)
-  const installer = installerInfo(pc)
-  return {
-    ok: true,
-    current: installed ?? current,
-    loaded: current,
-    dshVersion,
-    latest: registry.latest,
-    // 只回传 profile 名称：绝对路径属于本机信息，UI 也不需要，避免不必要地暴露。
-    profile: pc === null ? null : { name: pc.name },
-    installer,
-    versions: registry.versions,
-  }
-}
-
-/** POST /update/install 的核心：校验版本 → 跑 CLI → 复核安装结果。 */
-async function performUpdate(ctx, body) {
-  const version = body?.version
-  if (typeof version !== 'string' || version.length > 100 || parseSemver(version) === null) {
-    return { status: 400, payload: { ok: false, code: 'invalid-version' } }
-  }
-  const pc = profileContextOf(ctx)
-  if (pc === null) return { status: 400, payload: { ok: false, code: 'profile-unknown' } }
-  const installer = installerInfo(pc)
-  if (installer.mode !== 'cli') {
-    return {
-      status: 400,
-      payload: {
-        ok: false,
-        code: installer.reason ?? 'manual-required',
-        command: `${installer.command.replace('@<version>', `@${version}`)}`,
-      },
-    }
-  }
-  const registry = await fetchRegistryVersions(false)
-  const entry = registry.versions.find(item => item.version === version)
-  if (entry === undefined) return { status: 400, payload: { ok: false, code: 'version-not-found' } }
-  if (entry.installable !== true) return { status: 400, payload: { ok: false, code: 'version-not-installable' } }
-  if (updateBusy) return { status: 409, payload: { ok: false, code: 'busy' } }
-  updateBusy = true
-  try {
-    const result = await runPluginInstall(pc, version, installer)
-    if (!result.ok) return { status: 200, payload: { ok: false, code: result.code, logTail: result.logTail, command: result.command } }
-    const installed = await installedVersionAt(pc)
-    if (installed !== version) {
-      return { status: 200, payload: { ok: false, code: 'verify-failed', installedVersion: installed, logTail: result.logTail, command: result.command } }
-    }
-    // 安装成功：下次进程启动才加载新代码，因此必须提示重启（页面刷新不够）。
-    updateCache = { at: 0, data: null }
-    return {
-      status: 200,
-      payload: { ok: true, installedVersion: installed, restartRequired: true, logTail: result.logTail, command: result.command },
-    }
-  } finally {
-    updateBusy = false
-  }
-}
-
-// ---------------------------------------------------------------------------
 // 工具清单（第三方工具兼容）
 // ---------------------------------------------------------------------------
 
@@ -1289,8 +947,14 @@ async function performUpdate(ctx, body) {
  *
  * 为什么要 Host 半侧提供清单：浏览器半侧的 keyed `tool.call.toolview` 只能按
  * wire 工具名注册视图，DSH 自己只认识内建工具；第三方插件（dsh-ssh、MCP 等）
- * 注册的工具名客户端无从得知，只能由 Host 从 `tools.definitions()` 导出。
+ * 注册的工具名客户端无从得知，只能由 Host 从 tools 服务导出。
  * 该路由只读、不落盘、不包含参数或结果。
+ *
+ * DSH 0.4.0 起工具执行器变成 root registry：旧版的 `definitions()` /
+ * `schemas()` 已移除，改为 `getAll(scope?)` 返回当前 root 的完整 ToolDefinition
+ * 列表。这里优先使用 `getAll()`，并合并每个活跃 Agent 作用域看到的条目
+ * （不同 preset 可能选中不同的 root）；仍保留旧版 `definitions()` / `schemas()`
+ * 回退，避免降级到旧宿主时清单立刻变空。
  */
 const toolNamesByContext = new WeakMap()
 
@@ -1320,23 +984,46 @@ export function visibleToolNames(ctx) {
   const tools = toolsServiceOf(ctx)
   // 服务尚未就绪时不缓存空结果：之后挂载 tools 服务的宿主仍能拿到真实清单。
   if (tools === undefined) return []
-  try {
-    let definitions
-    if (typeof tools.definitions === 'function') definitions = tools.definitions()
-    else if (typeof tools.schemas === 'function') definitions = tools.schemas()
+  /** 收窄一份 ToolDefinition / 旧版 schema 列表并追加 wire 名。 */
+  const collect = (definitions) => {
     if (Array.isArray(definitions)) {
       for (const definition of definitions) {
         const name = definition !== null && typeof definition === 'object' ? definition.name : undefined
         if (typeof name !== 'string' || name === '' || name.length > MAX_TOOL_NAME_LENGTH) continue
         names.push(name)
-        if (names.length >= MAX_TOOL_NAMES) break
+        if (names.length >= MAX_TOOL_NAMES * 2) break
       }
     }
-  } catch {
-    return []
+  }
+  if (typeof tools.getAll === 'function') {
+    // DSH >= 0.4.0：未限定 scope 读取部署默认 root（通常是 native root，列出
+    // 所有全局可见工具，包含 dsh-ssh 的 ssh_* 与 MCP 工具）。
+    try { collect(tools.getAll()) } catch { /* root 尚未挂载 / PTC root / 名称冲突：继续尝试其它来源 */ }
+    // 某些 preset 会为 Agent 选中另一个 root（例如 PTC 只暴露 run_code）或
+    // 按 Agent 作用域注册工具；把每个活跃 Agent 看到的条目也并入清单。
+    let agents
+    try {
+      const agentService = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
+      if (agentService !== null && typeof agentService === 'object' && typeof agentService.list === 'function') agents = agentService.list()
+    } catch {
+      agents = undefined
+    }
+    if (Array.isArray(agents)) {
+      for (const agent of agents.slice(0, 64)) {
+        try { collect(tools.getAll(agent)) } catch { /* 单个 Agent 的 root 不可用不影响其它来源 */ }
+      }
+    }
+  } else {
+    // 旧版 DSH 兼容回退：0.2.2 时代只有 definitions()/schemas()。
+    try {
+      if (typeof tools.definitions === 'function') collect(tools.definitions())
+      else if (typeof tools.schemas === 'function') collect(tools.schemas())
+    } catch {
+      // 版本漂移 / 服务异常：按空清单处理，下一次 tools/change 后会重读。
+    }
   }
   names.sort()
-  const unique = [...new Set(names)]
+  const unique = [...new Set(names)].slice(0, MAX_TOOL_NAMES)
   if (ctx !== null && typeof ctx === 'object') toolNamesByContext.set(ctx, unique)
   return unique
 }
@@ -1378,22 +1065,13 @@ async function handleRequest(ctx, req, res) {
       respond(res, 200, { ok: true, roots: await loadReadRoots(), max: READ_ROOTS_MAX })
       return
     }
-    if (req.method === 'GET' && route === API_PREFIX + '/update/versions') {
-      const refresh = /[?&]refresh=1(?:&|$)/.test(String(req?.url ?? ''))
-      try {
-        respond(res, 200, await updateVersionsPayload(ctx, refresh))
-      } catch {
-        respond(res, 200, { ok: false, code: 'registry-unreachable' })
-      }
-      return
-    }
     if (req.method !== 'POST') {
       fail(res, 405, 'POST only')
       return
     }
     // 2. 先认 action 再读 body：未知路径不消耗解析预算。
     const action = actionOf(route)
-    if (action !== 'snapshot' && action !== 'read' && action !== 'update/install' && action !== 'read-roots') {
+    if (action !== 'snapshot' && action !== 'read' && action !== 'read-roots') {
       fail(res, 404, 'unknown action')
       return
     }
@@ -1414,11 +1092,6 @@ async function handleRequest(ctx, req, res) {
         // 设置页按稳定 code 显示本地化文案；不把 fs 错误/绝对路径回给浏览器。
         respond(res, error instanceof RequestError && error.status === 500 ? 500 : 400, { ok: false, code })
       }
-      return
-    }
-    if (action === 'update/install') {
-      const result = await performUpdate(ctx, body)
-      respond(res, result.status, result.payload)
       return
     }
     if (action === 'snapshot') {

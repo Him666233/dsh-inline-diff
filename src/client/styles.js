@@ -2023,6 +2023,13 @@ body[data-dsh-inline-diff-appearance='dark'] [data-shell-tone='light'] .did-zoom
   gap: 12px;
 }
 .did-update-headtext { flex: 1; min-width: 0; }
+.did-update-head-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
 .did-update-title {
   font-size: 13px;
   font-weight: 600;
@@ -2051,6 +2058,7 @@ body[data-dsh-inline-diff-appearance='dark'] [data-shell-tone='light'] .did-zoom
   font-size: 11.5px;
   color: var(--did-fg-tertiary);
 }
+.did-update-idle[data-warn] { color: var(--dsw-alias-state-warn-primary); }
 .did-update-list {
   margin-top: 9px;
   max-height: 210px;

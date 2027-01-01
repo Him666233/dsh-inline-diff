@@ -51,8 +51,9 @@ import { getSettings, initSettings, startAppearanceTracking, subscribeSettings }
 import { CSS } from './styles.js'
 import { SYNTAX_CSS } from './syntax-styles.js'
 import { createDynamicToolViews } from './dynamic-tool-views.js'
+import { installOfficialPluginNavigation, installOfficialUpdateChannel } from './official-updates.js'
 import { startReadRangeChips } from './read-range-dom.js'
-import { VERSION } from './project.js'
+import { PACKAGE_NAME, VERSION } from './project.js'
 import { SettingsLauncher, SettingsModal, SettingsSection } from './settings-ui.jsx'
 
 /**
@@ -139,6 +140,16 @@ export function apply(ctx) {
   // 的动态函数：新挂载的 Read 行角标一定用当前语言渲染。
   ctx.effect(() => startReadRangeChips(pluginTranslate), 'dsh-inline-diff: read range chips')
   initSettings(ctx.configForms)
+  // 官方更新渠道（1.5.0）：通过 DSH 官方 pluginManager Remote 检查/安装更新，
+  // 桌面端与 Web 端同一条链路；Remote 尚未挂载时设置页显示降级文案。
+  // 用可选 ctx.inject 而不是硬注入，避免远程命名空间暂时缺席时整个插件不激活。
+  ctx.inject(['remote', 'remote:pluginManager'], (scope) => {
+    scope.effect(() => installOfficialUpdateChannel(scope.remote.pluginManager), 'dsh-inline-diff: official update channel')
+  })
+  // 官方「插件」页导航（可选）：设置页提供“在官方插件页打开”入口。
+  ctx.inject(['pluginNavigation'], (scope) => {
+    scope.effect(() => installOfficialPluginNavigation(scope.pluginNavigation), 'dsh-inline-diff: official plugin navigation')
+  })
   // 把宿主浅色/深色外观镜像到文档（html + body），让插件表面挑选可读的外壳/
   // 内部配色；dispose 时恢复宿主原样（删除插件写入的属性）。
   ctx.effect(() => {
